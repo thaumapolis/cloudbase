@@ -72,9 +72,16 @@ void main() {
   vec3 d = normalize(vDir);
   float t = clamp(d.y, 0.0, 1.0);
   vec3 col = mix(uHorizon, uZenith, pow(t, 0.42));
+  // The sky is not zonal.  Forward scatter lays a bright warm wedge along the horizon in the
+  // sun's azimuth and leaves the far side a pale cold blue-grey, and on flat country with no
+  // cumulus that wedge is how you know which way you are going.
+  vec2 sd = normalize(vec2(uSun.x, uSun.z) + vec2(1e-5));
+  float az = max(dot(normalize(vec2(d.x, d.z) + vec2(1e-5)), sd), 0.0);
+  float low = 1.0 - pow(t, 0.55);
+  col = mix(col, uHorizon * vec3(1.34, 1.11, 0.86), pow(az, 1.7) * low * 0.85);
   float s = max(dot(d, uSun), 0.0);
   // The disc, the inner glare, and the wide warm wash that makes a west-facing sky feel late.
-  col += vec3(1.0, 0.86, 0.66) * (pow(s, 1400.0) * 5.0 + pow(s, 26.0) * 0.30 + pow(s, 3.0) * 0.11);
+  col += vec3(1.0, 0.86, 0.66) * (pow(s, 2200.0) * 6.0 + pow(s, 30.0) * 0.34 + pow(s, 4.0) * 0.13);
   if (d.y < 0.0) col = mix(uHorizon, uGround, clamp(-d.y * 7.0, 0.0, 1.0));
   col += (grain(gl_FragCoord.xy) - 0.5) / 255.0;
   frag = vec4(col, 1.0);
@@ -90,6 +97,7 @@ uniform float uTexel;
 out vec3 vWorld;
 out vec3 vNormal;
 out float vDist;
+out vec3 vView;
 uniform vec3 uCam;
 float hAt(vec2 xz) {
   vec2 uv = xz / ${MAP_SIZE.toFixed(1)} + 0.5;
@@ -114,6 +122,7 @@ void main() {
   vNormal = normalize(vec3(hl - hr, 2.0 * e, hd - hu));
   vWorld = vec3(xz.x, y, xz.y);
   vDist = length(vWorld - uCam);
+  vView = vWorld - uCam;
   gl_Position = uVP * vec4(vWorld, 1.0);
 }`;
 
@@ -122,6 +131,7 @@ precision highp float;
 in vec3 vWorld;
 in vec3 vNormal;
 in float vDist;
+in vec3 vView;
 uniform vec3 uSun;
 uniform vec3 uHorizon;
 uniform vec3 uFogGround;
@@ -136,49 +146,85 @@ float hash(vec2 p) {
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
 }
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 fw = fract(p);
+  vec2 u = fw * fw * (3.0 - 2.0 * fw);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+// The tones of lowland England from a kilometre up: lea, stubble, bare, arable green, pasture,
+// and the two browns of a field being got ready.  They sit close together on purpose.  A real
+// landscape is a family of similar greens, and the wide-contrast palette is what makes a
+// generated one look like a quilt.
 vec3 crop(float h) {
-  if (h < 0.16) return vec3(0.40, 0.45, 0.21);
-  if (h < 0.31) return vec3(0.54, 0.58, 0.28);
-  if (h < 0.45) return vec3(0.74, 0.66, 0.35);
-  if (h < 0.57) return vec3(0.30, 0.42, 0.20);
-  if (h < 0.70) return vec3(0.63, 0.55, 0.40);
-  if (h < 0.84) return vec3(0.47, 0.53, 0.26);
-  return vec3(0.68, 0.62, 0.45);
+  if (h < 0.16) return vec3(0.335, 0.395, 0.200);
+  if (h < 0.31) return vec3(0.445, 0.485, 0.255);
+  if (h < 0.45) return vec3(0.600, 0.555, 0.330);
+  if (h < 0.57) return vec3(0.265, 0.370, 0.190);
+  if (h < 0.70) return vec3(0.520, 0.470, 0.350);
+  if (h < 0.84) return vec3(0.400, 0.455, 0.240);
+  return vec3(0.555, 0.520, 0.390);
 }
 void main() {
   vec2 P = vWorld.xz;
   float slope = 1.0 - vNormal.y;
 
-  // Two rotated grids. One is the 235 m patchwork with its hedgerows; the other is a kilometre
-  // of parishes that decides whether the patchwork is even allowed -- orchard, heath, common.
-  // The rotation matters: an axis-aligned grid reads as graph paper from 900 m, and the whole
-  // point of this layer is that you can navigate by it.
+  // Metres of ground behind one pixel, here.  Everything below is decided by that rather than by
+  // distance, because being legible is a property of the image and not of the map: the same
+  // hedgerow is crisp at two kilometres in level flight and gone at two hundred in a steep turn.
+  float px = max(fwidth(P.x), fwidth(P.y));
+
+  // Two rotated grids.  One is the patchwork with its hedgerows; the other is a kilometre of
+  // parish that decides whether the patchwork is even allowed -- orchard, heath, common.  The
+  // rotation matters, but the warp matters more.  Boundaries were laid along drains and
+  // droveways over four centuries and never redrawn to a survey, so they bend; an unwarped grid
+  // is precisely what reads as graph paper from nine hundred metres.
   float ca = 0.932, sa = 0.362;
-  vec2 R = vec2(P.x * ca + P.y * sa, -P.x * sa + P.y * ca);
-  vec2 cell = floor(R / 235.0);
+  vec2 W = P + (vec2(vnoise(P * 0.00040 + 3.7), vnoise(P * 0.00040 + 19.1)) - 0.5) * 1500.0;
+  vec2 R = vec2(W.x * ca + W.y * sa, -W.x * sa + W.y * ca);
+  vec2 cell = floor(R / 245.0);
   vec3 col = crop(hash(cell));
-  float parish = hash(floor(R / 1750.0));
+  float parish = hash(floor(R / 1900.0));
   // Every field in the parish is a bit the same colour, which is what a landscape of ten
   // thousand small decisions by ten thousand tenants actually looks like.
-  col = mix(col, crop(hash(floor(R / 1750.0))), 0.45);
-  col = mix(col, vec3(0.29, 0.35, 0.21), step(0.76, parish) * 0.55);
-  col = mix(col, vec3(0.60, 0.55, 0.42), step(parish, 0.12) * 0.5);
+  col = mix(col, crop(hash(floor(R / 1900.0))), 0.5);
+  col = mix(col, vec3(0.255, 0.315, 0.200), step(0.78, parish) * 0.6);
+  col = mix(col, vec3(0.500, 0.465, 0.355), step(parish, 0.10) * 0.5);
+  // Soil, dryness and the wet corner at the bottom of each field, on a scale of eighty metres.
+  col *= 0.92 + 0.16 * vnoise(P * 0.0125);
 
-  // Hedgerows: thin, and dark green rather than black, because a line that thick from this height
-  // turns the countryside into a chessboard.
-  vec2 f = fract(R / 235.0);
+  // Hedgerows.  A third of them have been pulled down to make one big field, and the rest are
+  // between three and nine metres wide -- an enclosure history rather than a tiling, so no two
+  // kilometres of it repeat.  Dark green rather than black, because a black lattice at this
+  // height is a chessboard.
+  vec2 f = fract(R / 245.0);
   float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
-  float aa = max(fwidth(edge) * 0.9, 0.0015);
-  // The hedgerows and the cultivation speckle are worth their contrast up close and pure noise
-  // at fifteen kilometres, so they fade out on their own rather than aliasing into the haze.
-  float nearness = 1.0 - clamp((vDist - 5000.0) / 14000.0, 0.0, 1.0);
-  col = mix(col, vec3(0.155, 0.235, 0.135),
-    (1.0 - smoothstep(0.0, 0.021 + aa, edge)) * (0.25 + 0.75 * nearness));
-  col *= 1.0 - 0.055 * nearness * hash(floor(P / 24.0));
+  float halfw = mix(0.012, 0.032, hash(cell + 3.1));
+  float ink = (1.0 - smoothstep(halfw * 0.6, halfw * 1.7 + fwidth(edge), edge))
+            * step(0.17, hash(cell.yx + 7.3));
+  // Below about a pixel and a half of ground a hedge is no longer a hedge, it is a grey wash,
+  // and letting it alias is what turned the middle distance into a screen door.
+  ink *= 1.0 - smoothstep(3.0, 9.0, px);
+  col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.85);
 
-  // Woods on the steep ground, in plantations with straight edges like the real ones.
-  float wood = step(0.155, slope) * step(0.36, hash(floor(P / 260.0)));
-  col = mix(col, vec3(0.105, 0.20, 0.115), wood * 0.92);
+  // The cultivation itself: rows twelve metres apart, running whichever way the driver started,
+  // and gone before they can beat against the pixel grid.
+  float rdirA = hash(cell + 1.7) * 3.14159;
+  vec2 rdir = vec2(cos(rdirA), sin(rdirA));
+  col *= 1.0 - 0.10 * (1.0 - smoothstep(1.2, 4.5, px))
+             * (0.5 + 0.5 * sin(dot(R, rdir) * 0.5061));
+
+  // Past a few hundred metres of ground per pixel a field is smaller than a pixel.  What reaches
+  // the eye is the parish average, not a mosaic of it.
+  col = mix(col, crop(hash(floor(R / 1900.0))), smoothstep(60.0, 700.0, px));
+
+  // Woods.  The steep ground kept its trees because nobody could plough it; the flat ground has
+  // plantations of its own.  Canopy ink at the near end, so a wood is a texture rather than a
+  // sticker, and no straight edges anywhere -- a square of trees is the shape a hash makes.
+  float canopy = vnoise(P * 0.0016) * 0.68 + vnoise(P * 0.0075 + 8.2) * 0.32;
+  float wood = smoothstep(0.50, 0.66, canopy) * (0.35 + 0.65 * smoothstep(0.055, 0.20, slope));
+  col = mix(col, vec3(0.075, 0.145, 0.088) * (0.86 + 0.28 * vnoise(P * 0.035)), wood * 0.9);
 
   // The river: same centreline the physics cut its valley with, dark water with hedgerow banks.
   float rz = 8200.0 + 2300.0 * sin(P.x * 0.00028) + 850.0 * sin(P.x * 0.00073 + 1.7);
@@ -219,8 +265,18 @@ void main() {
 
   // A clear English afternoon lets you see forty kilometres, and you navigate by what you can
   // see. Fog that shuts at nine kilometres turns a landscape into a grey table.
+  //
+  // The haze is the sky in that direction, not one grey constant.  The same forward scatter that
+  // brightens the sky above the sun brightens the ground towards it, and if the two disagree the
+  // horizon stops being the end of the world and becomes a line drawn across the picture.
+  vec3 vd = normalize(vView);
+  vec2 sd = normalize(vec2(uSun.x, uSun.z) + vec2(1e-5));
+  float az = max(dot(normalize(vec2(vd.x, vd.z) + vec2(1e-5)), sd), 0.0);
+  vec3 haze = mix(uFogGround, uFogGround * vec3(1.34, 1.11, 0.86), pow(az, 1.7) * 0.85);
+  // Right at the horizon there is enough air in the way for the ground to simply be sky.
+  haze = mix(haze, uHorizon, 1.0 - smoothstep(0.0, 0.035, -vd.y));
   float fg = 1.0 - exp(-pow(vDist / 26000.0, 1.5));
-  lit = mix(lit, uFogGround, clamp(fg, 0.0, 1.0));
+  lit = mix(lit, haze, clamp(fg, 0.0, 1.0));
   frag = vec4(lit, 1.0);
 }`;
 
@@ -230,6 +286,7 @@ layout(location = 1) in vec3 iPuff;
 layout(location = 2) in float iRadius;
 layout(location = 3) in float iLight;
 layout(location = 4) in float iAlpha;
+layout(location = 5) in vec2 iBaseTop;
 uniform mat4 uVP;
 uniform vec3 uRight;
 uniform vec3 uUp;
@@ -240,12 +297,17 @@ out float vLight;
 out float vAlpha;
 out float vSeed;
 out float vFog;
+out float vUnder;
+out float vAlt;
 void main() {
   vec3 world = iPuff + uRight * (aCorner.x * iRadius) + uUp * (aCorner.y * iRadius);
   vUv = aCorner;
   vLight = iLight;
   vAlpha = iAlpha;
   vSeed = iPuff.x * 0.0013 + iPuff.z * 0.0017;
+  // Metres below this cloud's floor: negative inside it, positive in the clear air underneath.
+  vUnder = iBaseTop.x - world.y;
+  vAlt = clamp((world.y - iBaseTop.x) / max(iBaseTop.y - iBaseTop.x, 60.0), 0.0, 1.0);
   vFog = 1.0 - exp(-pow(length(world - uCam) / uFogFar, 1.5));
   gl_Position = uVP * vec4(world, 1.0);
 }`;
@@ -257,23 +319,49 @@ in float vLight;
 in float vAlpha;
 in float vSeed;
 in float vFog;
+in float vUnder;
+in float vAlt;
 uniform vec3 uSunTint;
 uniform vec3 uShade;
 uniform vec3 uFogGround;
 out vec4 frag;
+
+float h2(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+float vn(vec2 p) {
+  vec2 i = floor(p);
+  vec2 q = fract(p);
+  vec2 u = q * q * (3.0 - 2.0 * q);
+  return mix(mix(h2(i), h2(i + vec2(1.0, 0.0)), u.x),
+             mix(h2(i + vec2(0.0, 1.0)), h2(i + vec2(1.0, 1.0)), u.x), u.y);
+}
 void main() {
-  // A lumpy edge, from two sines -- enough that a puff is not a circle, cheap enough that a
-  // hundred of them cost nothing. The falloff is deliberately quick: a soft round gradient is
-  // what makes billboarding clouds read as smoke instead of as weather.
+  // The silhouette.  Three sines around the centre stop a puff being a circle; a noise then eats
+  // into the outline, harder the higher the puff sits.  That gradient is physical: the top of a
+  // cumulus is where the bubble is mixing with the dry air above it and crumbling, and the bottom
+  // is not, which is why the underside of a real cloud is the cleanest line in the sky.
+  float ang = atan(vUv.y, vUv.x);
   float r = length(vUv);
-  r *= 1.0 + 0.13 * sin(vUv.x * 5.5 + vSeed) + 0.11 * sin(vUv.y * 4.1 - vSeed * 1.7);
-  float a = (1.0 - smoothstep(0.74, 0.99, r)) * vAlpha;
+  r *= 1.0 + 0.10 * sin(ang * 3.0 + vSeed) + 0.07 * sin(ang * 5.0 - vSeed * 1.7)
+           + 0.05 * sin(ang * 9.0 + vSeed * 0.3);
+  r += (vn(vUv * 3.0 + vSeed) - 0.5) * (0.13 + 0.40 * vAlt);
+  float a = 1.0 - smoothstep(0.64, 0.96, r);
+  // A cumulus has a floor.  Every cloud in this sky shares one condensation level, so one cut
+  // lands every puff at the same altitude and the bases come out flat and level -- the line a
+  // pilot steers by, and the one a cotton-wool billboard can never give you.  The ramp is about
+  // twenty metres of world height, not of the sprite, so it stays crisp at ten kilometres.
+  a *= 1.0 - smoothstep(-8.0, 20.0, vUnder);
   if (a < 0.004) discard;
   float l = clamp(vLight, 0.0, 1.0);
-  vec3 col = mix(uShade, uSunTint, pow(l, 0.75));
+  vec3 col = mix(uShade, uSunTint, pow(l, 0.7));
+  // The underside of a cumulus is in its own shadow.  How dark, and how far up the grey reaches,
+  // is how you read how thick the cloud is -- which is how you guess how hard the lift under it
+  // is going to be.  That is not decoration; it is the instrument.
+  col *= mix(0.60, 1.0, smoothstep(0.0, 0.45, vAlt));
   // The sun-side rim is the brightest thing in the sky, and it is what tells you where the sun
   // is when the cloud is between you and it.
-  col += vec3(0.30, 0.22, 0.10) * pow(max(0.0, 1.0 - r * 1.5), 7.0) * l * l;
+  col += vec3(0.34, 0.26, 0.14) * pow(max(0.0, 1.0 - r * 1.35), 6.0) * l * l;
   col = mix(col, uFogGround, clamp(vFog, 0.0, 1.0));
   frag = vec4(col, a);
 }`;
@@ -330,12 +418,25 @@ function program(gl, vs, fs, uniforms) {
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
     throw new Error(`program failed to link: ${gl.getProgramInfoLog(p)}`);
   }
+  // This list is the program's whole interface, so hold it to that in both directions.  Setting a
+  // location that came back null is discarded without a word, which is how a scene ends up black
+  // with no error anywhere -- and how a feature ships that has never once been drawn.  The other
+  // direction is the one that caught the cloud shadows: the terrain shader declared `uShadow`,
+  // nobody asked the linker for it, and every shadow cast that evening landed nowhere.
+  const active = new Set();
+  const nUniform = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < nUniform; i += 1) {
+    active.add(gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''));
+  }
+  const wanted = new Set(uniforms);
+  const absent = [...wanted].filter((n) => !active.has(n));
+  const unsought = [...active].filter((n) => !wanted.has(n));
+  if (absent.length > 0 || unsought.length > 0) {
+    throw new Error('uniform list does not match the linked program: asked for but not in the '
+      + `shader [${absent.join(', ')}]; in the shader but not asked for [${unsought.join(', ')}]`);
+  }
   const u = {};
   for (const name of uniforms) u[name] = gl.getUniformLocation(p, name);
-  // A uniform set on a location that does not exist is ignored in silence -- `uniform3f`
-  // treats an undefined location as null, and null means "throw this away". That is how a
-  // whole scene comes out black with no error anywhere, so ask for a name this program does
-  // not have and it says so instead.
   return {
     p,
     u: new Proxy(u, {
@@ -550,7 +651,7 @@ export function createRenderer(canvas, heightmap) {
     ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uGround']);
   const terrain = program(gl, VS_TERRAIN, FS_TERRAIN,
     ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uFogGround',
-      'uField', 'uFieldDir']);
+      'uField', 'uFieldDir', 'uShadow', 'uShadowCount']);
   const cloud = program(gl, VS_CLOUD, FS_CLOUD,
     ['uVP', 'uRight', 'uUp', 'uCam', 'uFogFar', 'uSunTint', 'uShade', 'uFogGround']);
   const mesh = program(gl, VS_MESH, FS_MESH,
@@ -596,11 +697,14 @@ export function createRenderer(canvas, heightmap) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
   const MAX_PUFFS = 4096;
-  // Per instance: centre xyz, radius, light, alpha -- six floats, one interleaved buffer.
+  const PUFF_FLOATS = 8;
+  // Per instance: centre xyz, radius, light, alpha, and the cloud's own floor and ceiling --
+  // eight floats, one interleaved buffer.  The floor is what lets the fragment shader cut every
+  // puff at the same altitude, which is what a cumulus base actually is.
   const puffBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, puffBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, MAX_PUFFS * 6 * 4, gl.DYNAMIC_DRAW);
-  const puffData = new Float32Array(MAX_PUFFS * 6);
+  gl.bufferData(gl.ARRAY_BUFFER, MAX_PUFFS * PUFF_FLOATS * 4, gl.DYNAMIC_DRAW);
+  const puffData = new Float32Array(MAX_PUFFS * PUFF_FLOATS);
   const puffVao = gl.createVertexArray();
 
   function makeMeshMesh(m) {
@@ -645,15 +749,35 @@ export function createRenderer(canvas, heightmap) {
     return { w, h, dpr };
   }
 
-  /** Lay out this frame's puffs from the clouds the convection has built. */
-  function fillPuffs(skyObj, sun) {
-    let k = 0;
+  /**
+   * Lay out this frame's puffs from the clouds the convection has built.
+   *
+   * Two orders matter and they are opposites.  The buffer is a budget, so the clouds nearest the
+   * glider claim it first -- a cloud you are flying towards is worth more instances than one on
+   * the horizon.  The drawing is alpha blended with depth writes off, so it has to go far to
+   * near.  Hence: sort near to far, fill from the front, write out from the back.
+   */
+  const puffOrder = [];
+  function fillPuffs(skyObj, sun, eye) {
+    puffOrder.length = 0;
     for (const c of skyObj.clouds) {
       if (c.puffs === null || c.opacity < 0.02) continue;
+      puffOrder.push(c);
+    }
+    puffOrder.sort((a, b) => Math.hypot(a.x - eye[0], a.z - eye[2])
+                           - Math.hypot(b.x - eye[0], b.z - eye[2]));
+    let budget = MAX_PUFFS;
+    let n = 0;
+    while (n < puffOrder.length && budget >= puffOrder[n].puffs.length) {
+      budget -= puffOrder[n].puffs.length;
+      n += 1;
+    }
+    let k = 0;
+    for (let i = n - 1; i >= 0; i -= 1) {
+      const c = puffOrder[i];
       const depth = Math.max(c.top - c.base, 120);
       for (const p of c.puffs) {
-        if (k >= MAX_PUFFS) break;
-        const o = k * 6;
+        const o = k * PUFF_FLOATS;
         const rad = p.r * c.r * (1 - 0.3 * p.h);
         puffData[o] = c.x + p.dx * c.r;
         puffData[o + 1] = c.base + p.h * depth + rad * 0.35;
@@ -663,6 +787,8 @@ export function createRenderer(canvas, heightmap) {
         // dark, and that is most of what makes a cumulus read as a cumulus.
         puffData[o + 4] = clamp(0.05 + 1.05 * p.h - 0.5 * sun[0] * p.dx, 0, 1);
         puffData[o + 5] = c.opacity * p.a;
+        puffData[o + 6] = c.base;
+        puffData[o + 7] = c.top;
         k += 1;
       }
     }
@@ -786,7 +912,7 @@ export function createRenderer(canvas, heightmap) {
     }
 
     // --- clouds, far to near, no depth writes
-    const n = fillPuffs(v.sky, v.sun);
+    const n = fillPuffs(v.sky, v.sun, eye);
     if (n > 0) {
       gl.useProgram(cloud.p);
       gl.uniformMatrix4fv(cloud.u.uVP, false, vp);
@@ -799,9 +925,9 @@ export function createRenderer(canvas, heightmap) {
       gl.uniform3f(cloud.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
       gl.bindVertexArray(puffVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, puffBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, puffData.subarray(0, n * 6));
-      const stride = 24;
-      const layout = [[1, 3, 0], [2, 1, 12], [3, 1, 16], [4, 1, 20]];
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, puffData.subarray(0, n * PUFF_FLOATS));
+      const stride = PUFF_FLOATS * 4;
+      const layout = [[1, 3, 0], [2, 1, 12], [3, 1, 16], [4, 1, 20], [5, 2, 24]];
       for (const [loc, size, off] of layout) {
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, off);
