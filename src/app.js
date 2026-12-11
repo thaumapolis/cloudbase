@@ -431,7 +431,7 @@ window.cloudbase = {
           distance: Math.round(Math.hypot(c.x - world.glider.x, c.z - world.glider.z)) });
       }
     }
-    return { clouds: world.sky.clouds.length, packets: world.sky.packets.length, inFrame: seen.length,
+    return { clouds: world.sky.clouds.length, parcels: world.sky.parcels.length, inFrame: seen.length,
       sample: seen.slice(0, 6) };
   },
   /** What the renderer says it drew, after painting one more frame. */
@@ -445,24 +445,25 @@ window.cloudbase = {
     return {
       t: world.time, day: world.day, x: g.x, z: g.z, alt: g.alt, agl: g.agl,
       ias: g.ias * 3.6, tas: g.v, vz: g.wAir, bank: g.bankDeg, gamma: g.gamma,
-      heading: g.heading, n: g.n, clouds: world.sky.clouds.length, packets: world.sky.packets.length,
+      heading: g.heading, n: g.n, clouds: world.sky.clouds.length, parcels: world.sky.parcels.length,
       cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
       taskIndex: world.task.index, taskDone: world.task.done, landed: g.landed,
       bestClimb: world.stats.bestClimb, distance: completedDistance(world.task, g.x, g.z),
       wind: world.sky.wind(g.alt),
     };
   },
-  /** Where the strongest lift within reach is, for tools and for the onboarding copy. */
-  lift() {
-    const g = world.glider;
-    let best = { w: -9, x: g.x, z: g.z, y: g.alt };
-    for (let i = 0; i < 40; i += 1) {
-      const c = world.sky.clouds[i % Math.max(world.sky.clouds.length, 1)];
-      if (c === undefined) break;
-      const w = world.sky.updraft(c.x, LCL - 250, c.z);
-      if (w > best.w) best = { w, x: c.x, z: c.z, y: LCL - 250 };
-    }
-    return best;
+  /**
+   * The strongest core at a height, where it actually is, and how far its cloud is leaning
+   * downwind of it. For tools, and for the onboarding copy that has to say plainly that the
+   * cloud and the lift are not in the same place.
+   */
+  lift(y = world.glider === null ? LCL - 250 : world.glider.alt) {
+    const core = world.sky.bestCore(y);
+    if (core.source === null) return { w: 0, x: 0, z: 0, y, drift: null };
+    const d = core.cloud === null ? null
+      : Math.round(Math.hypot(core.cloud.x - core.source.x, core.cloud.z - core.source.z));
+    return { w: Number(core.w.toFixed(2)), x: Math.round(core.x), z: Math.round(core.z),
+      y: Math.round(y), drift: d, ground: Math.round(core.source.y) };
   },
 };
 

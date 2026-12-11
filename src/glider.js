@@ -35,7 +35,43 @@ export const GLIDER = {
   b: 9.76,               // m^2/s^3 -- induced: sink falls as 1/V at 1 g
   nMax: 4.0,
   nMin: -0.5,
+  /**
+   * Indicated airspeed, m/s, the wing trims to with the stick released.
+   *
+   * It is the best-glide speed and it is not a taste: (b/a)^(1/4) is the speed that minimises
+   * drag over airspeed, so a ship trimmed for level flight with hands off the stick settles at
+   * the fastest it covers ground. Everything slower is bought with back pressure.
+   */
+  vTrim: (9.76 / 1.468e-5) ** 0.25,
+  /**
+   * Log-speed per unit of stick from the released trim: airspeed goes as `exp(-e * k)`, so a
+   * stick position *is* a speed and the whole travel is a pilot's usable range.
+   *
+   * Full back stick is minimum sink -- 78 km/h, the speed to be at when the variometer is
+   * singing. Full forward is about 179, which is a dash between two clouds and nothing else.
+   * The two halves differ because the sky asks for far less on the slow side than on the fast.
+   */
+  stickAft: 0.281,
+  stickFwd: 0.55,
 };
+
+/** Angle of attack, rad, at which this wing makes 1 g at `GLIDER.vTrim`. */
+export const ALPHA_1G = 0.07;
+/** Above about 12 degrees the wing stops making more lift, and the polar's stall term takes it. */
+export const ALPHA_STALL = 0.2;
+/**
+ * The pitch mode: how fast the aircraft comes round to the attitude the stick has trimmed for,
+ * and how hard its own rotation resists it. Both are the short period, which is the fastest thing
+ * about a sailplane and still takes on the order of a second.
+ */
+export const SHORT_PERIOD = 3.0;
+export const PITCH_DAMPING = 4.0;
+
+/** The indicated airspeed, m/s, that this elevator position trims the ship to. */
+export function trimSpeed(elevator) {
+  const e = clamp(elevator, -1, 1);
+  return GLIDER.vTrim * Math.exp(-e * (e > 0 ? GLIDER.stickAft : GLIDER.stickFwd));
+}
 
 /** ISA density ratio at altitude m. Good to well above cloudbase, which is all this needs. */
 export function densityRatio(alt) {
@@ -139,9 +175,10 @@ export class Glider {
     this.heading = heading;         // rad, from +x toward +z
     this.v = tas;                   // m/s true
     this.gamma = 0;                 // rad, flight path angle, up positive
+    this.theta = ALPHA_1G;          // rad, pitch attitude; alpha is theta minus gamma
+    this.q = 0;                     // rad/s, pitch rate
     this.bank = 0;                  // rad, right positive
     this.n = 1;
-    this.nCommand = 1;
     this.ground = alt;
     this.rollRate = 0;
     this.flying = true;
@@ -186,13 +223,38 @@ export class Glider {
     if (this.landed !== null) return;
     this.airborneTime += dt;
 
-    // The stick commands load factor, and the wing gets there in about a quarter second --
-    // the phugoid-period response, not a switch.
-    const want = clamp(1 + stick.elevator * 1.9, GLIDER.nMin, GLIDER.nMax);
-    // A wing cannot hold 2 g at walking pace: available load factor scales with (V/Vs)^2.
-    const capable = GLIDER.nMax * (this.v / GLIDER.stall) ** 2;
-    this.nCommand = Math.min(want, Math.max(capable, 0.3));
-    this.n += (this.nCommand - this.n) * clamp(dt * 5, 0, 1);
+    // Attitude, angle of attack, and the load factor that comes out of them.
+    //
+    // The elevator does not command g. It deflects the tail and leaves the aircraft to find the
+    // speed at which that angle of attack carries the weight -- which is why holding the stick in
+    // one place is holding a SPEED, and why `trimSpeed` can say which one. The wing then makes
+    // what its angle and its speed buy it:
+    //
+    //     n = (V_ias / V_1g)^2 * (alpha / alpha_1g)
+    //
+    // Indicated airspeed, because indicated is the speed the wing feels; that is also why one
+    // stick position holds the same indicated speed on the field and at cloudbase, and a faster
+    // true one up there.
+    //
+    // Attitude is a state, and it arrives over about a second, because an aircraft is not a
+    // control surface. Keep it and its damping and the phugoid damps as well; drop them and the
+    // point-mass shorthand cannot damp at all. That was measured rather than argued, because the
+    // argument was wrong: with attitude removed, a 12 per cent overspeed kick left the airspeed
+    // swinging 23 km/h three minutes later and still swinging, and with the pitch mode at 3 rad/s
+    // and 4/s the same kick settles inside a minute to 6. Overshoot the trim and the wing lifts
+    // itself up and scrubs the excess off; undershoot and the nose drops and the speed is bought
+    // back out of height. A gust does the same thing to the attitude, which is why hitting the
+    // edge of a thermal pitches the ship rather than merely moving the variometer.
+    const alphaTrim = ALPHA_1G * (GLIDER.vTrim / trimSpeed(stick.elevator)) ** 2;
+    const qDot = -SHORT_PERIOD * SHORT_PERIOD * ((this.theta - this.gamma) - alphaTrim)
+      - PITCH_DAMPING * this.q;
+    this.q = clamp(this.q + qDot * dt, -1.5, 1.5);
+    this.theta = clamp(this.theta + this.q * dt, -0.5, 0.7);
+    // Past the stall extra angle of attack buys no more lift -- the drag it buys is the polar's
+    // business, and `sink` already charges for it.
+    const alpha = Math.min(this.theta - this.gamma, ALPHA_STALL);
+    this.n = clamp((this.ias / GLIDER.vTrim) ** 2 * (alpha / ALPHA_1G),
+      GLIDER.nMin, GLIDER.nMax);
 
     const d = windAtAlt(this.alt, sky);
     const wAir = sky.updraft(this.x, this.alt, this.z);
@@ -216,7 +278,10 @@ export class Glider {
     this.gamma = clamp(this.gamma + gammaDot * dt, -0.6, 0.6);
     const sinkHere = sink(this.v, Math.abs(n));
     const dragPerMass = G * sinkHere / Math.max(this.v, 1);
-    this.v = clamp(this.v + (G * Math.sin(this.gamma) - dragPerMass) * dt, 8, GLIDER.vne * 1.05);
+    // Along the flight path: drag takes energy, and a nose-down path trades height for it. The
+    // sign here is the whole difference between a glider and a braking one, and it was upside
+    // down once -- descending decelerated the ship twice as fast as level flight did.
+    this.v = clamp(this.v + (-G * Math.sin(this.gamma) - dragPerMass) * dt, 8, GLIDER.vne * 1.05);
     this.heading += (G * Math.tan(this.bank) / Math.max(this.v, 6)) * dt;
 
     this.alt += (this.v * Math.sin(this.gamma) + wAir) * dt;
