@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# One acceptance pass, one entry point. The local shell, `nix build` (the flake's `tests`
+# derivation) and CI all run this file, so "green here" and "green there" cannot come to mean
+# different things.
+#
+#   nix develop --command bash tools/check.sh              # build + behaviour
+#   nix develop --command bash tools/check.sh --browser    # ... and the golden frames
+#
+# `--browser` is what CI runs. It is a flag rather than the default because the golden phase
+# needs Playwright and a browser, which the flake's `tests` derivation does not carry; asking
+# for it without them is a failure, not a skip, since the layer that proves the page paints is
+# the one that must never shrug. `nix build` therefore checks the build and the model, which
+# is everything that can be checked without a browser, and says which phases ran.
+#
+# Two promises. The committed `index.html` is what `src/` builds to right now, byte for byte:
+# the page a preview pane or a Pages URL opens is the generated one, and a stale page should
+# be a red build rather than a demo of somebody's last edit. And every `tests/*.test.mjs`
+# passes. Neither check has a skip path -- a build that cannot run, a test file missing, or a
+# node that is not on PATH are all failures, because a check that silently ran nothing is how
+# a green badge comes to mean nothing.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+browser=0
+# Recording baselines is the one moment when tests/golden is allowed to be empty. Optional
+# input, so an unset variable means "not recording" rather than standing in for a value.
+recording="${UPDATE_GOLDEN:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --browser) browser=1 ;;
+    *) echo "check: unknown argument $arg (only --browser)" >&2; exit 2 ;;
+  esac
+done
+
+if ! command -v node >/dev/null; then
+  echo 'check: node is not on PATH -- run it as `nix develop --command bash tools/check.sh`' >&2
+  exit 1
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+if node tools/build.mjs "$tmp/index.html" >"$tmp/build.log" 2>&1; then
+  if cmp -s index.html "$tmp/index.html"; then
+    echo "build: index.html is the current build of src/ ($(wc -c <index.html) bytes)"
+  else
+    echo "check: index.html is not what src/ builds to. Rebuild with" >&2
+    echo "  nix develop --command node tools/build.mjs" >&2
+    echo "and commit the result. First difference:" >&2
+    cmp index.html "$tmp/index.html" 2>&1 | sed 's/^|  /  /' || true
+    exit 1
+  fi
+else
+  echo 'check: the build itself failed:' >&2
+  cat "$tmp/build.log" >&2
+  exit 1
+fi
+
+shopt -s nullglob
+tests=(tests/*.test.mjs)
+if [ "${#tests[@]}" -eq 0 ]; then
+  echo 'check: no tests/*.test.mjs -- nothing was behaviour-checked' >&2
+  exit 1
+fi
+for spec in "${tests[@]}"; do
+  node "$spec"
+done
+echo "check: ${#tests[@]} behaviour tests pass"
+
+if [ "$browser" -eq 1 ]; then
+  # Every one of these is a thing that has silently produced a green run that looked at
+  # nothing: an empty PLAYWRIGHT_ENTRY is read as a module id, and a tests/golden directory
+  # that was never committed compares zero frames against zero baselines.
+  : "${PLAYWRIGHT_ENTRY:?--browser needs the pinned Playwright; run inside nix develop}"
+  : "${PLAYWRIGHT_BROWSERS_PATH:?--browser needs the pinned browsers; run inside nix develop}"
+  : "${FONTCONFIG_FILE:?--browser needs the pinned font set; the gauge text sits in the frames}"
+  shopt -s nullglob
+  goldens=(tests/golden/*.png)
+  shopt -u nullglob
+  if [ "${#goldens[@]}" -eq 0 ] && [ "$recording" != "1" ]; then
+    echo "check: tests/golden holds no baselines, so the browser phase would compare nothing" >&2
+    exit 1
+  fi
+  GOLDEN=1 node tools/capture.mjs
+  echo "check: ${#goldens[@]} golden frames match"
+fi

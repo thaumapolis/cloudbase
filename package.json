@@ -1,0 +1,14 @@
+{
+  "name": "cloudbase",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A cross-country soaring game: a glide polar, a living sky, and the field you have to land in.",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "test": "bash tools/check.sh"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.3"
+  }
+}

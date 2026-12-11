@@ -1,0 +1,454 @@
+/*
+ * app.js -- the loop, the camera, the instruments, and the words.
+ *
+ * Everything is driven from one fixed 60 Hz step. Frame rate is allowed to be whatever the
+ * machine gives; the physics is not. `step(seconds)` exists on purpose so a test or a screenshot
+ * tool can advance the same model by an exact number of seconds and know that it means the same
+ * thing on a phone, a laptop, and a CI runner.
+ *
+ * The camera is a chase camera that lags, because a glider's attitude is the information: you
+ * read your bank against the horizon and your height against the ground, and a camera welded to
+ * the cockpit would throw away both. It rolls with the wings at part scale -- enough that the
+ * horizon tilts when you turn, not enough to make anyone ill.
+ *
+ * The caption line is not decoration. This is a game about an invisible fluid, and the honest way
+ * to teach it is to say, in plain words, what the variometer has just told you.
+ */
+import { generateHeightmap, heightAt, FIELD } from './terrain.js';
+import { Sky, LCL, SUBSIDENCE } from './sky.js';
+import { Glider, cruise } from './glider.js';
+import { createRenderer, SUN } from './render.js';
+import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
+import { clamp, wrapAngle } from './util.js';
+
+const SIM_DT = 1 / 60;
+const DAY_SEED = 20261211;
+/** The sinking air between the columns, which is what the glide computer charges the leg with. */
+const AIR_SINK = -SUBSIDENCE;
+
+export const world = {
+  height: null,
+  sky: null,
+  glider: null,
+  task: null,
+  day: 0,
+  time: 0,
+  flying: false,
+  handsOff: true,
+  stick: { aileron: 0, elevator: 0 },
+  expectedClimb: 1.6,
+  recentLift: 0,
+  caption: '',
+  captionUntil: 0,
+  landed: null,
+  stats: { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 },
+};
+
+const id = (n) => document.getElementById(n);
+const dom = {};
+
+function say(text, seconds) {
+  world.caption = text;
+  world.captionUntil = world.time + seconds;
+  dom.caption.textContent = text;
+  dom.caption.classList.add('show');
+}
+
+export function launch(day) {
+  world.day = day;
+  world.sky = new Sky(DAY_SEED + day * 173, world.height, SUN);
+  const ground = heightAt(world.height, FIELD.x, FIELD.z);
+  const first = taskOfDay(day).marks[1];
+  const start = { x: FIELD.x + 6400, z: FIELD.z + 5200 };
+  const heading = Math.atan2(first.z - start.z, first.x - start.x);
+  world.glider = new Glider(start.x, start.z, ground + 900, heading, 27);
+  world.task = taskOfDay(day);
+  world.time = 0;
+  world.flying = true;
+  world.landed = null;
+  world.expectedClimb = 1.6;
+  world.recentLift = 0;
+  world.stats = { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 };
+  camInit();
+  say('Nine hundred metres. The ridge is on your left, and there are clouds over it.', 7);
+}
+
+// --- camera -------------------------------------------------------------
+const cam = { x: 0, y: 0, z: 0, cx: 0, cy: 0, cz: 0, roll: 0, ready: false };
+
+function camInit() {
+  const g = world.glider;
+  const fwd = [Math.cos(g.heading), 0, Math.sin(g.heading)];
+  cam.x = g.x - fwd[0] * 26;
+  cam.y = g.alt + 8;
+  cam.z = g.z - fwd[2] * 26;
+  cam.roll = 0;
+  cam.ready = true;
+}
+
+function camStep(dt) {
+  const g = world.glider;
+  const fwd = [Math.cos(g.gamma) * Math.cos(g.heading), Math.sin(g.gamma), Math.cos(g.gamma) * Math.sin(g.heading)];
+  const wantX = g.x - fwd[0] * 26;
+  const wantY = g.alt + 7.5;
+  const wantZ = g.z - fwd[2] * 26;
+  if (!cam.ready) { camInit(); return; }
+  // Two time constants: the position catches up in about a third of a second, the roll slower,
+  // so a quick stick flick reads as the wings moving rather than the world spinning.
+  const k = 1 - Math.exp(-3.2 * dt);
+  cam.x += (wantX - cam.x) * k;
+  cam.y += (wantY - cam.y) * k;
+  cam.z += (wantZ - cam.z) * k;
+  const groundBelow = heightAt(world.height, cam.x, cam.z);
+  if (cam.y < groundBelow + 4) cam.y = groundBelow + 4;
+  cam.roll += (g.bank * 0.45 - cam.roll) * (1 - Math.exp(-2.4 * dt));
+}
+
+function camView() {
+  const g = world.glider;
+  const fx = Math.cos(g.heading);
+  const fz = Math.sin(g.heading);
+  const cx = g.x + fx * 60;
+  const cy = g.alt + 6;
+  const cz = g.z + fz * 60;
+  cam.cx = cx; cam.cy = cy; cam.cz = cz;
+  const tilt = cam.roll;
+  const up = [Math.sin(tilt) * 0.55, Math.cos(tilt), 0];
+  return { eye: [cam.x, cam.y, cam.z], center: [cx, cy, cz], up, fovy: 1.05 };
+}
+
+// --- the model ----------------------------------------------------------
+let lastMarkIndex = 1;
+
+function step(dt) {
+  if (world.sky === null) return;
+  const g = world.glider;
+  world.sky.step(dt);
+  const stick = world.handsOff ? { aileron: 0, elevator: 0 } : world.stick;
+  const ground = heightAt(world.height, g.x, g.z);
+  g.step(stick, dt, world.sky, ground);
+  world.time += dt;
+  world.stats.time = world.time;
+
+  const w = g.wAir;
+  world.recentLift = Math.max(world.recentLift * (1 - dt / 25), w);
+  if (w > world.stats.bestClimb) {
+    world.stats.bestClimb = w;
+    if (w > 1.9 && world.time > 4) say(`That is ${w.toFixed(1)} metres a second. Bank hard and find the middle of it.`, 4);
+  }
+  world.expectedClimb = Math.max(0.6, Math.min(3.2, 0.35 + 0.75 * world.recentLift));
+
+  if (!world.handsOff) {
+    const hit = advance(world.task, g.x, g.z);
+    if (hit !== null) {
+      if (hit.kind === 'mark') say(`${hit.label} rounded. ${hit.next} is next.`, 5);
+      else say(`${hit.label}. Task complete.`, 6);
+    }
+    if (g.agl < 120 && world.time > 6) say('Low. Whatever is under you is what you land on.', 3);
+  }
+  lastMarkIndex = world.task.index;
+
+  if (g.landed !== null && world.flying) endFlight();
+}
+
+function endFlight() {
+  const g = world.glider;
+  world.flying = false;
+  world.landed = g.landed;
+  world.stats.distance = completedDistance(world.task, g.x, g.z);
+  const done = world.task.done;
+  dom.overKicker.textContent = done ? 'Task complete' : (g.landed.soft ? 'Outlanded' : 'Arrived heavily');
+  dom.overTitle.textContent = done
+    ? 'Home, with height in hand.'
+    : (g.landed.soft ? 'You put it down in a field.' : 'That was too fast and too steep.');
+  const km = (m) => `${(m / 1000).toFixed(1)} km`;
+  dom.overLine.textContent = done
+    ? `${world.task.name} in ${formatTime(world.time)}, at an average of ${(world.stats.distance / 1000 / (world.time / 3600)).toFixed(0)} km/h.`
+    : `You flew ${km(world.stats.distance)} of the ${km(taskLength(world.task))} ${world.task.name}. `
+      + 'The sky was offering more than you could bank; try circling tighter under the tall clouds.';
+  dom.overScore.innerHTML = '';
+  addScore('Task distance', km(world.stats.distance));
+  addScore('Best climb', `${world.stats.bestClimb.toFixed(1)} m/s`);
+  addScore('Airborne', formatTime(world.time));
+  if (done) addScore('Average speed', `${(world.stats.distance / 1000 / (world.time / 3600)).toFixed(1)} km/h`);
+  dom.cards.hidden = false;
+  showCard('over');
+}
+
+function taskLength(task) {
+  let t = 0;
+  for (let i = 1; i < task.marks.length; i += 1) {
+    t += distanceTo(task.marks[i - 1].x, task.marks[i - 1].z, task.marks[i]);
+  }
+  return t;
+}
+
+function addScore(label, value) {
+  const b = document.createElement('b');
+  b.textContent = value;
+  const s = document.createElement('span');
+  s.textContent = label;
+  dom.overScore.append(b, s);
+}
+
+function formatTime(s) {
+  const m = Math.floor(s / 60);
+  return `${m} min ${String(Math.floor(s % 60)).padStart(2, '0')} s`;
+}
+
+// --- the instruments ----------------------------------------------------
+function hud() {
+  const g = world.glider;
+  if (g === null) return;
+  const mark = activeMark(world.task);
+  const d = distanceTo(g.x, g.z, mark);
+  const crs = cruise(AIR_SINK, headwindTo(g, mark), world.expectedClimb);
+  const need = heightNeeded(g, mark, heightAt(world.height, mark.x, mark.z), crs);
+
+  dom.alt.textContent = Math.max(0, Math.round(g.agl));
+  dom.spd.textContent = Math.round(g.ias * 3.6);
+  const w = g.wAir;
+  dom.vz.textContent = `${w >= 0 ? '+' : ''}${w.toFixed(1)}`;
+  dom.vz.style.color = w > 0.25 ? 'var(--lift)' : w < -0.25 ? 'var(--sink)' : 'var(--cream)';
+  const frac = clamp(0.5 + w / 6, 0, 1);
+  dom.varioFill.style.width = `${(frac * 100).toFixed(1)}%`;
+  dom.varioFill.style.background = w > 0 ? 'var(--lift)' : 'var(--sink)';
+
+  dom.markDist.textContent = `${(d / 1000).toFixed(1)} km`;
+  dom.markName.textContent = world.task.done ? 'task complete' : mark.label;
+  dom.need.textContent = need > 0
+    ? `${Math.round(need)} m to spare`
+    : `short by ${Math.round(-need)} m — find lift`;
+  dom.need.style.color = need > 0 ? 'var(--cream)' : '#ff9a72';
+  dom.stf.textContent = `fly ${Math.round(crs.v * 3.6)} km/h`;
+}
+
+/** Headwind component toward a mark, m/s. Positive is into the wind. */
+function headwindTo(g, mark) {
+  const dx = mark.x - g.x;
+  const dz = mark.z - g.z;
+  const d = Math.hypot(dx, dz) || 1;
+  const w = world.sky.wind(g.alt);
+  return -(w.x * dx + w.z * dz) / d;
+}
+
+// --- input --------------------------------------------------------------
+const keys = new Set();
+
+function readKeys() {
+  if (world.handsOff) return;
+  let a = 0;
+  let e = 0;
+  if (keys.has('ArrowLeft') || keys.has('KeyA')) a -= 1;
+  if (keys.has('ArrowRight') || keys.has('KeyD')) a += 1;
+  if (keys.has('ArrowUp') || keys.has('KeyW')) e += 1;
+  if (keys.has('ArrowDown') || keys.has('KeyS')) e -= 1;
+  world.stick.aileron = a;
+  world.stick.elevator = e;
+}
+
+let dragId = null;
+let dragOrigin = null;
+
+function pointerStart(ev) {
+  if (world.handsOff || dragId !== null) return;
+  dragId = ev.pointerId;
+  dragOrigin = { x: ev.clientX, y: ev.clientY };
+  const pad = 84;
+  dom.pad.style.left = `${clamp(ev.clientX, pad, window.innerWidth - pad) - 84}px`;
+  dom.pad.style.top = `${clamp(ev.clientY, pad, window.innerHeight - pad) - 84}px`;
+  dom.pad.classList.add('show');
+  dom.knob.style.transform = 'translate(0px, 0px)';
+}
+
+function pointerMove(ev) {
+  if (ev.pointerId !== dragId) return;
+  const dx = clamp((ev.clientX - dragOrigin.x) / 62, -1, 1);
+  const dy = clamp((ev.clientY - dragOrigin.y) / 62, -1, 1);
+  world.stick.aileron = dx;
+  world.stick.elevator = -dy;
+  dom.knob.style.transform = `translate(${dx * 46}px, ${dy * 46}px)`;
+}
+
+function pointerEnd(ev) {
+  if (ev.pointerId !== dragId) return;
+  dragId = null;
+  world.stick.aileron = 0;
+  world.stick.elevator = 0;
+  dom.pad.classList.remove('show');
+}
+
+// --- cards --------------------------------------------------------------
+function showCard(which) {
+  for (const k of ['0', '1', '2', 'over']) dom[`card${k}`].hidden = k !== String(which);
+  dom.cards.hidden = false;
+}
+
+function hideCards() {
+  dom.cards.hidden = true;
+  world.handsOff = false;
+}
+
+// --- main loop ----------------------------------------------------------
+let renderer = null;
+let last = 0;
+let accumulator = 0;
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (last === 0) last = now;
+  let dt = (now - last) / 1000;
+  last = now;
+  if (dt > 0.25) dt = 0.25;
+  readKeys();
+  if (!world.frozen) {
+    accumulator += dt;
+    while (accumulator >= SIM_DT) {
+      step(SIM_DT);
+      accumulator -= SIM_DT;
+    }
+  }
+  camStep(dt);
+  renderer.resize(window.innerWidth, window.innerHeight, 2);
+  renderFrame();
+  hud();
+  if (world.caption !== '' && world.time > world.captionUntil) {
+    dom.caption.classList.remove('show');
+    world.caption = '';
+  }
+}
+
+function renderFrame() {
+  const g = world.glider;
+  const view = camView();
+  const markers = [];
+  if (world.task !== null && !world.task.done) {
+    const m = activeMark(world.task);
+    markers.push({ x: m.x, y: heightAt(world.height, m.x, m.z), z: m.z });
+  }
+  renderer.draw({
+    cam: view,
+    sun: SUN,
+    sky: world.sky,
+    glider: { x: g.x, y: g.alt, z: g.z, heading: g.heading, gamma: g.gamma, bank: g.bank },
+    markers,
+  });
+}
+
+function fatal(message) {
+  const card = dom.card0;
+  card.querySelector('h1').textContent = 'This browser cannot draw it';
+  card.querySelectorAll('p')[0].textContent = message;
+  card.querySelectorAll('p')[1].textContent = 'Cloudbase needs WebGL2. Everything else about it -- the '
+    + 'convection, the glide polar, the MacCready solution -- is plain JavaScript and still runs.';
+  const button = card.querySelector('button');
+  button.textContent = 'Cannot launch';
+  button.disabled = true;
+}
+
+function main() {
+  for (const n of ['world', 'alt', 'spd', 'vz', 'varioFill', 'markDist', 'markName', 'need', 'caption',
+    'pad', 'knob', 'cards', 'hintDay', 'overKicker', 'overTitle', 'overLine', 'overScore']) {
+    dom[n] = id(n);
+  }
+  for (const k of ['0', '1', '2', 'over']) dom[`card${k}`] = id(`card-${k}`);
+  dom.stf = id('stf');
+
+  world.height = generateHeightmap(DAY_SEED);
+  try {
+    renderer = createRenderer(dom.world, world.height);
+  } catch (e) {
+    fatal(String(e.message || e));
+    return;
+  }
+  launch(0);
+  dom.hintDay.textContent = `day ${world.day + 1}`;
+
+  document.addEventListener('keydown', (e) => {
+    if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+    keys.add(e.code);
+  });
+  document.addEventListener('keyup', (e) => keys.delete(e.code));
+  dom.world.addEventListener('pointerdown', pointerStart);
+  window.addEventListener('pointermove', pointerMove);
+  window.addEventListener('pointerup', pointerEnd);
+  window.addEventListener('pointercancel', pointerEnd);
+
+  for (const button of document.querySelectorAll('#cards button')) {
+    button.addEventListener('click', () => {
+      if (button.hasAttribute('data-fly')) {
+        launch(world.landed === null ? world.day : (world.task.done ? world.day + 1 : world.day));
+        hideCards();
+        say('Release. There is the ridge, and the sky over it is already building.', 6);
+      } else {
+        showCard(button.getAttribute('data-next'));
+      }
+    });
+  }
+  showCard('0');
+  requestAnimationFrame(frame);
+}
+
+// The debugging and verification surface: every screenshot and test in this project drives the
+// model through this object rather than through the pixels.
+window.cloudbase = {
+  world,
+  freeze() { world.frozen = true; },
+  resume() { world.frozen = false; },
+  step(seconds, render = true) {
+    let left = seconds;
+    while (left > 1e-9) {
+      const d = Math.min(SIM_DT, left);
+      step(d);
+      left -= d;
+    }
+    camStep(seconds);
+    if (render) renderFrame();
+    hud();
+    return this.state();
+  },
+  setStick(aileron, elevator) {
+    world.handsOff = false;
+    world.stick.aileron = aileron;
+    world.stick.elevator = elevator;
+  },
+  launch,
+  /** Put the cards away and take the stick, the way the Launch button does. */
+  dismiss() {
+    launch(world.landed === null ? world.day : (world.task.done ? world.day + 1 : world.day));
+    hideCards();
+  },
+  /** What the renderer says it drew, including the framebuffer sample when asked for one. */
+  /** What the renderer says it drew, after painting one more frame. */
+  info() {
+    renderFrame();
+    return { ...renderer.info(), canvas: [dom.world.width, dom.world.height] };
+  },
+  state() {
+    const g = world.glider;
+    const mark = activeMark(world.task);
+    return {
+      t: world.time, day: world.day, x: g.x, z: g.z, alt: g.alt, agl: g.agl,
+      ias: g.ias * 3.6, tas: g.v, vz: g.wAir, bank: g.bankDeg, gamma: g.gamma,
+      heading: g.heading, n: g.n, clouds: world.sky.clouds.length, packets: world.sky.packets.length,
+      cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
+      taskIndex: world.task.index, taskDone: world.task.done, landed: g.landed,
+      bestClimb: world.stats.bestClimb, distance: completedDistance(world.task, g.x, g.z),
+      wind: world.sky.wind(g.alt),
+    };
+  },
+  /** Where the strongest lift within reach is, for tools and for the onboarding copy. */
+  lift() {
+    const g = world.glider;
+    let best = { w: -9, x: g.x, z: g.z, y: g.alt };
+    for (let i = 0; i < 40; i += 1) {
+      const c = world.sky.clouds[i % Math.max(world.sky.clouds.length, 1)];
+      if (c === undefined) break;
+      const w = world.sky.updraft(c.x, LCL - 250, c.z);
+      if (w > best.w) best = { w, x: c.x, z: c.z, y: LCL - 250 };
+    }
+    return best;
+  },
+};
+
+main();

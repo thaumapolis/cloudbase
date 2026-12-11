@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Cloudbase — a cross-country soaring game</title>
+<style>
+  :root {
+    --ink: #14171c;
+    --cream: #f4efe4;
+    --lift: #ffb43c;
+    --sink: #7fc8e8;
+    --panel: rgba(16, 20, 26, 0.62);
+    --edge: rgba(244, 239, 228, 0.22);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1016; }
+  body {
+    font: 500 15px/1.45 "DejaVu Sans", system-ui, sans-serif;
+    color: var(--cream);
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+    user-select: none;
+  }
+  #world { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  .hud { position: fixed; inset: 0; pointer-events: none; }
+  .panel {
+    position: absolute; background: var(--panel); border: 1px solid var(--edge);
+    border-radius: 12px; padding: 9px 13px; backdrop-filter: blur(7px);
+    -webkit-backdrop-filter: blur(7px);
+  }
+  .readout { display: flex; gap: 18px; align-items: baseline; }
+  .gauge { display: flex; flex-direction: column; gap: 1px; }
+  .gauge b {
+    font: 700 30px/1 "DejaVu Sans Mono", ui-monospace, monospace;
+    font-variant-numeric: tabular-nums; letter-spacing: -0.5px;
+  }
+  .gauge span { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.62; }
+  .gauge i { font-style: normal; font-size: 10px; opacity: 0.8; color: var(--lift); }
+  #instruments { top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left)); }
+  #task { top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); text-align: right; }
+  #task b { font: 700 20px/1.2 "DejaVu Sans Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+  #task .sub { font-size: 11px; opacity: 0.7; letter-spacing: 0.06em; }
+  #varioBar { width: 118px; height: 5px; border-radius: 3px; margin-top: 5px;
+    background: rgba(244, 239, 228, 0.16); overflow: hidden; }
+  #varioFill { height: 100%; width: 50%; background: var(--sink); }
+
+  #caption {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    bottom: max(14px, env(safe-area-inset-bottom));
+    max-width: min(720px, 92vw); text-align: center; padding: 8px 16px;
+    background: var(--panel); border: 1px solid var(--edge); border-radius: 999px;
+    font-size: 14px; backdrop-filter: blur(7px); -webkit-backdrop-filter: blur(7px);
+    opacity: 0; transition: opacity 0.4s;
+  }
+  #caption.show { opacity: 1; }
+
+  /* The stick: a pad you can find without looking for it. */
+  #pad {
+    position: absolute; width: 168px; height: 168px; border-radius: 50%;
+    border: 1px solid var(--edge); background: rgba(16,20,26,0.28);
+    pointer-events: none; opacity: 0; transition: opacity 0.18s;
+  }
+  #pad.show { opacity: 1; }
+  #knob {
+    position: absolute; left: 50%; top: 50%; width: 62px; height: 62px; margin: -31px 0 0 -31px;
+    border-radius: 50%; background: rgba(244,239,228,0.3); border: 1px solid var(--cream);
+  }
+  #hint {
+    position: absolute; bottom: max(16px, env(safe-area-inset-bottom)); right: max(14px, env(safe-area-inset-right));
+    font-size: 11px; letter-spacing: 0.08em; opacity: 0.55; text-align: right;
+  }
+
+  /* Cards */
+  #cards { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    padding: 20px; background: radial-gradient(120% 120% at 50% 10%, rgba(8,12,18,0.35), rgba(8,12,18,0.82)); }
+  #cards[hidden] { display: none; }
+  /* `[hidden]` alone loses to the rule above: a card that is display:flex is
+     still display:flex, which is how all four ended up on screen at once. */
+  .card[hidden] { display: none; }
+  .card {
+    max-width: 620px; width: 100%; max-height: 92vh; display: flex; flex-direction: column;
+    background: rgba(14,18,24,0.94); border: 1px solid rgba(244,239,228,0.24);
+    border-radius: 16px; padding: 22px 24px 18px;
+  }
+  .card h1 { margin: 0 0 6px; font: 700 30px/1.1 "DejaVu Serif", Georgia, serif; letter-spacing: -0.4px; }
+  .card h2 { margin: 0 0 10px; font: 700 22px/1.15 "DejaVu Serif", Georgia, serif; }
+  .card .kicker { font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; opacity: 0.6; margin-bottom: 12px; }
+  .card p { margin: 0 0 12px; font-size: 15px; color: #ded8ca; }
+  .card dl { margin: 0 0 14px; display: grid; grid-template-columns: max-content 1fr; gap: 7px 16px; font-size: 14px; }
+  .card dt { font-family: "DejaVu Sans Mono", ui-monospace, monospace; font-size: 12px; color: var(--cream);
+    background: rgba(244,239,228,0.1); border-radius: 5px; padding: 2px 7px; height: max-content; }
+  .card dd { margin: 0; color: #cfc9bd; }
+  .card .foot { display: flex; align-items: center; gap: 14px; margin-top: auto; padding-top: 6px; }
+  .card button {
+    font: 700 16px/1 "DejaVu Sans", sans-serif; color: #14171c; background: var(--cream);
+    border: 0; border-radius: 9px; padding: 14px 26px; cursor: pointer;
+  }
+  .card button:active { transform: translateY(1px); }
+  .card .dots { display: flex; gap: 6px; margin-left: auto; }
+  .card .dots i { width: 7px; height: 7px; border-radius: 50%; background: rgba(244,239,228,0.28); }
+  .card .dots i.on { background: var(--cream); }
+  .score { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; font-size: 15px; margin: 0 0 14px; }
+  .score b { font-family: "DejaVu Sans Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 720px) {
+    .gauge b { font-size: 23px; }
+    .readout { gap: 13px; }
+    .card h1 { font-size: 25px; }
+    .card { padding: 18px 18px 14px; }
+    .card p { font-size: 14px; }
+    #task b { font-size: 17px; }
+  }
+  @media (max-height: 460px) {
+    #instruments { padding: 6px 10px; }
+    .gauge b { font-size: 20px; }
+    .gauge span { font-size: 9px; }
+    #caption { bottom: 8px; font-size: 12px; padding: 5px 12px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="world"></canvas>
+
+<div class="hud" id="hud">
+  <div class="panel" id="instruments">
+    <div class="readout">
+      <div class="gauge"><b id="alt">0</b><span>metres above ground</span></div>
+      <div class="gauge"><b id="spd">0</b><span>km/h <i id="stf"></i></span></div>
+      <div class="gauge"><b id="vz">+0.0</b><span>variometer m/s</span></div>
+    </div>
+    <div id="varioBar"><div id="varioFill"></div></div>
+  </div>
+  <div class="panel" id="task">
+    <b id="markDist">0.0 km</b>
+    <div class="sub" id="markName">turnpoint</div>
+    <div class="sub" id="need">0 m needed</div>
+  </div>
+  <div id="pad"><div id="knob"></div></div>
+  <div id="caption"></div>
+  <div id="hint">arrow keys or drag &middot; <span id="hintDay"></span></div>
+</div>
+
+<div id="cards">
+  <div class="card" id="card-0">
+    <div class="kicker">Cloudbase</div>
+    <h1>You have 900 metres and no engine.</h1>
+    <p>You are flying a sailplane over the valley at four in the afternoon. The sun has been
+      warming the south-facing slopes all day, and the air over those slopes is coming off the
+      ground in columns &mdash; thermals. They rise, they widen, and where they reach the damp
+      layer the water appears: <b>every cloud you can see is the top of a column of lift</b>.</p>
+    <p>Sink at about 1&nbsp;metre a second and you have twenty minutes of flying. Find a column,
+      circle in it, and you can cross the county and be home for tea.</p>
+    <div class="foot"><button data-next="1">Keep going</button><div class="dots"><i class="on"></i><i></i><i></i></div></div>
+  </div>
+  <div class="card" id="card-1" hidden>
+    <div class="kicker">The instruments</div>
+    <h2>Three numbers, and the sky.</h2>
+    <dl>
+      <dt>ALT</dt><dd>height over the ground. When it reaches zero, so do you.</dd>
+      <dt>km/h</dt><dd>airspeed the wing feels. Below about 75 it stops flying; above 130 you are paying for it.</dd>
+      <dt>VARIO</dt><dd>how the air is moving vertically: amber climbing, blue sinking. It is the only instrument that tells you where the lift is.</dd>
+    </dl>
+    <p>The panel on the right says how far the next turnpoint is and how much height you need to
+      reach it. If that number goes negative you are going to land in a field &mdash; which is not
+      fatal, but it is the end of the day.</p>
+    <div class="foot"><button data-next="2">Next</button><div class="dots"><i></i><i class="on"></i><i></i></div></div>
+  </div>
+  <div class="card" id="card-2" hidden>
+    <div class="kicker">The controls</div>
+    <h2>The stick, and where to point it.</h2>
+    <dl>
+      <dt>&larr; &rarr;</dt><dd>roll. Bank to turn; a steep turn is how you stay inside a narrow column.</dd>
+      <dt>&uarr; &darr;</dt><dd>elevator. Pulling trades speed for height, pushing trades height for speed. There is no throttle.</dd>
+      <dt>drag</dt><dd>on a phone: press anywhere and drag. Left and right rolls, up and back pitches.</dd>
+    </dl>
+    <p>Fly at about 100&nbsp;km/h between the clouds and slow down to 80 when the variometer goes
+      amber. The faster you fly the less time you spend in sink &mdash; and the more height it costs.</p>
+    <div class="foot"><button data-fly>Launch</button><div class="dots"><i></i><i></i><i class="on"></i></div></div>
+  </div>
+  <div class="card" id="card-over" hidden>
+    <div class="kicker" id="overKicker">On the ground</div>
+    <h2 id="overTitle">You put it down.</h2>
+    <p id="overLine"></p>
+    <div class="score" id="overScore"></div>
+    <div class="foot"><button data-fly>Fly again</button></div>
+  </div>
+</div>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>

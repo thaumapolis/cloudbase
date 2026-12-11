@@ -1,0 +1,100 @@
+/*
+ * Golden frames: the six pictures this project is judged on, compared as pixels.
+ *
+ * The comparison runs in the browser -- both PNGs are decoded into a canvas and read back
+ * with `getImageData` -- so the measurement is the same operation locally and on a runner,
+ * on the same rasteriser, rather than two implementations that agree by luck. Decoding a
+ * PNG in plain Node would be the alternative, and it is not worth a dependency.
+ *
+ * A mismatch reports *where*, not only that: "3.1% of pixels differ" cannot tell a moved
+ * label from a blank sky, and it is the difference between a five-second diagnosis and an
+ * afternoon.
+ *
+ * `UPDATE_GOLDEN=1` records instead of comparing. Look at every new or changed baseline
+ * before accepting it -- a golden that recorded a regression has only made it official.
+ */
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+export const GOLDEN_DIR = 'tests/golden';
+
+/** Per-run PNGs are `.tmp/shots`; baselines are committed next to the tests. */
+export function goldenFile(root, name) {
+  return path.join(root, GOLDEN_DIR, `${name}.png`);
+}
+
+export function listGoldens(root) {
+  const dir = path.join(root, GOLDEN_DIR);
+  return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.png')).sort() : [];
+}
+
+export function writeGolden(root, name, bytes) {
+  const file = goldenFile(root, name);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, bytes);
+  return file;
+}
+
+/**
+ * Compare a shot against its baseline through a page in the same browser that painted it.
+ *
+ * `maxDiffFraction` is not a licence to accept a large change. Font hinting and
+ * antialiasing are not bit-identical between two runs of the same build, so the tolerance
+ * covers that and nothing else: 0.2% of a 1440x900 frame is about 2,600 pixels, which is
+ * the text edges, and one moved panel is tens of thousands.
+ *
+ * @returns {Promise<string|null>} null when they agree, otherwise where they do not.
+ */
+export async function compareGolden(page, shot, baseline, { maxDiffFraction = 0.002 } = {}) {
+  const result = await page.evaluate(async ([a, b]) => {
+    const load = (data) => new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('could not decode a PNG'));
+      img.src = `data:image/png;base64,${data}`;
+    });
+    const [ia, ib] = await Promise.all([load(a), load(b)]);
+    if (ia.width !== ib.width || ia.height !== ib.height) {
+      return { sizeMismatch: `${ia.width}x${ia.height} vs ${ib.width}x${ib.height}` };
+    }
+    const grab = (img) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const g = canvas.getContext('2d');
+      g.drawImage(img, 0, 0);
+      return g.getImageData(0, 0, img.width, img.height).data;
+    };
+    const da = grab(ia);
+    const db = grab(ib);
+    // Two levels per channel: invisible, and enough to cover subpixel hinting of the gauge
+    // text. Anything larger is a change in what was drawn.
+    const threshold = 2;
+    let differing = 0;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -1;
+    let maxY = -1;
+    for (let i = 0, p = 0; i < da.length; i += 4, p += 1) {
+      const d = Math.max(Math.abs(da[i] - db[i]), Math.abs(da[i + 1] - db[i + 1]),
+        Math.abs(da[i + 2] - db[i + 2]));
+      if (d <= threshold) continue;
+      differing += 1;
+      const x = p % ia.width;
+      const y = Math.floor(p / ia.width);
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+    return { differing, total: da.length / 4, box: differing > 0 ? [minX, minY, maxX, maxY] : null };
+  }, [shot.toString('base64'), baseline.toString('base64')]);
+
+  if (result.sizeMismatch) return `the frame is a different size: ${result.sizeMismatch}`;
+  const fraction = result.differing / result.total;
+  if (fraction <= maxDiffFraction) return null;
+  const [x0, y0, x1, y1] = result.box ?? [];
+  return `${result.differing}/${result.total} pixels differ (${(fraction * 100).toFixed(2)}%,`
+    + ` tolerance ${(maxDiffFraction * 100).toFixed(2)}%)`
+    + (result.box ? `; changed region x:${x0}-${x1} y:${y0}-${y1}` : '');
+}

@@ -1,0 +1,44 @@
+# The same command as the local shell, in the same pinned toolchain. This is deliberately not
+# a second recipe with node and Playwright installed by hand: a CI that defines correct
+# differently from `nix develop` is a CI that drifts, and the drift would show up as golden
+# frames that only agree on one of the two machines.
+#
+# flake.lock pins nixpkgs to one revision, so a runner cannot pick up a new node or a new
+# Chromium and repaint the eight baselines differently from every other machine. The only npm
+# download is esbuild, inside a fixed-output derivation whose integrity comes from the hashes
+# already in package-lock.json.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned to a release that exists. `install-nix-action` tags are lowercase and
+      # three-part; a plausible `@V29` resolves to nothing and the job dies in "Set up job"
+      # before a single test runs.
+      #   https://github.com/cachix/install-nix-action/releases/tag/v31.11.3
+      - uses: cachix/install-nix-action@v31.11.3
+        with:
+          # No nix_path: the flake is the input and its lock file decides what nixpkgs means.
+          extra_nix_config: |
+            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
+
+      # Rebuilds and byte-compares the committed index.html, runs the three behaviour tests,
+      # and paints the eight golden frames to compare with the baselines. Exits non-zero if a
+      # phase cannot run -- no node, no test files, no browser, no baselines, a page that
+      # throws -- so a missing check is a red build rather than a green one that looked at
+      # nothing.
+      - name: Run the acceptance checklist
+        run: nix develop --command bash tools/check.sh --browser
