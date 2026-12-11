@@ -393,14 +393,21 @@ export class Sky {
     return w;
   }
 
-  /** The strongest core at a height, and where it actually is -- which is not under its cloud. */
+  /**
+   * The strongest core at a height, and where it actually is -- which is not under its cloud.
+   *
+   * The strength is what `updraft` says at the axis, not what the source's own climb rate says,
+   * because the two differ: a column whose top has only just reached this height is soft at the
+   * top, and the axis value has to include the surrounding subsidence and the neighbouring
+   * columns as well. Asking the source instead is how a hint can promise 2.9 m/s and deliver 1.1.
+   */
   bestCore(y) {
     let best = { w: 0, x: 0, z: 0, source: null, cloud: null };
     for (const s of this.sources) {
       if (!s.active || y > s.top) continue;
-      const w = s.wAt(y);
-      if (w <= best.w) continue;
       const a = s.axis(y);
+      const w = this.updraft(a.x, y, a.z);
+      if (w <= best.w) continue;
       best = { w, x: a.x, z: a.z, source: s, cloud: this.cloudFor(s) };
     }
     return best;
@@ -436,16 +443,17 @@ export class Sky {
 function makePuffs(seed) {
   const r = rng(seed);
   const puffs = [];
-  for (let i = 0; i < 13; i += 1) {
+  for (let i = 0; i < 16; i += 1) {
     const a = r() * Math.PI * 2;
-    const rad = Math.sqrt(r()) * 0.72;
+    const rad = Math.sqrt(r()) * 0.78;
     puffs.push({
-      dx: Math.cos(a) * rad, dz: Math.sin(a) * rad, h: r() ** 1.7,
-      r: 0.34 + 0.3 * r(), a: 0.72 + 0.28 * r(),
+      dx: Math.cos(a) * rad, dz: Math.sin(a) * rad, h: r() ** 1.6,
+      r: 0.32 + 0.28 * r(), a: 0.78 + 0.22 * r(),
     });
   }
-  // A big flat base so the underside reads as a floor, and one tall puff for the turret.
-  puffs.push({ dx: 0, dz: 0, h: 0.02, r: 0.78, a: 0.9 });
-  puffs.push({ dx: 0.1, dz: -0.05, h: 0.66, r: 0.5, a: 0.85 });
+  // One puff astride the base, sized so the cut leaves a floor rather than a shelf, and one tall
+  // puff for the turret that a growing cumulus puts up first.
+  puffs.push({ dx: 0, dz: 0, h: 0.12, r: 0.44, a: 0.95 });
+  puffs.push({ dx: 0.08, dz: -0.04, h: 0.7, r: 0.46, a: 0.9 });
   return puffs;
 }

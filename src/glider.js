@@ -36,6 +36,17 @@ export const GLIDER = {
   nMax: 4.0,
   nMin: -0.5,
   /**
+   * m/s -- the true speed at which the ailerons are worth their nominal roll rate. Slower the
+   * wing bites harder, faster it bites less, which is why a sailplane is flicked into a thermal
+   * and coaxed onto final.
+   *
+   * This is 130 km/h, and it is stated in metres per second because `this.v` is: the first
+   * version compared the two across units, so the ratio sat pinned at its ceiling and the
+   * ailerons held 78 degrees per second at 140 km/h, which is a twitchy model and a fast way
+   * to find the speed floor.
+   */
+  rollRef: 36.1,
+  /**
    * Indicated airspeed, m/s, the wing trims to with the stick released.
    *
    * It is the best-glide speed and it is not a taste: (b/a)^(1/4) is the speed that minimises
@@ -265,7 +276,7 @@ export class Glider {
 
     // Roll: the aileron sets roll rate, which is why a slow wing turns sluggishly and a fast
     // one crisply, and why centring a thermal at 90 km/h takes more stick than at 130.
-    const rollAuthority = clamp(130 / Math.max(this.v, 20), 0.55, 1.6);
+    const rollAuthority = clamp(GLIDER.rollRef / Math.max(this.v, 8), 0.55, 1.6);
     this.rollRate = stick.aileron * 0.85 * rollAuthority;
     this.bank = clamp(this.bank + this.rollRate * dt, -1.25, 1.25);
     if (stick.aileron === 0) this.bank *= Math.exp(-1.6 * dt);
