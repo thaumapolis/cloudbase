@@ -35,7 +35,6 @@ export const world = {
   time: 0,
   flying: false,
   handsOff: true,
-  stick: { aileron: 0, elevator: 0 },
   expectedClimb: 1.6,
   recentLift: 0,
   caption: '',
@@ -70,50 +69,94 @@ export function launch(day) {
   world.recentLift = 0;
   world.stats = { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 };
   camInit();
-  say('Nine hundred metres. The ridge is on your left, and there are clouds over it.', 7);
+  say('Nine hundred metres and no engine. The ridge is ahead: high ground, and the air coming up off it.', 7);
 }
 
 // --- camera -------------------------------------------------------------
-const cam = { x: 0, y: 0, z: 0, cx: 0, cy: 0, cz: 0, roll: 0, ready: false };
+const cam = { x: 0, y: 0, z: 0, cx: 0, cy: 0, cz: 0, psi: 0, roll: 0, ready: false };
+/**
+ * Where the eye hangs: behind the ship, off to its left, a little above.
+ *
+ * Dead astern is the one place you cannot see a sailplane. The wing is a plate, and from directly
+ * behind it is a hairline across the frame however carefully it is modelled -- which is what every
+ * banked screenshot of this project looked like until somebody cropped one and measured it. Off to
+ * one side you get what a chase plane gives you: span, fuselage, canopy, and a wingtip against the
+ * landscape you are turning across. The left because the sun is over there, so the aircraft shows
+ * you its lit side.
+ */
+const CAM_BACK = 30;
+const CAM_SIDE = 16;
+const CAM_RISE = 8.5;
+const CAM_ROLL = 0.72;
+
+/** The eye's berth for the current smoothed heading. */
+function camAnchor(g) {
+  const f = [Math.cos(cam.psi), 0, Math.sin(cam.psi)];
+  const left = [Math.sin(cam.psi), 0, -Math.cos(cam.psi)];
+  return [g.x - f[0] * CAM_BACK + left[0] * CAM_SIDE, g.alt + CAM_RISE,
+    g.z - f[2] * CAM_BACK + left[2] * CAM_SIDE];
+}
 
 function camInit() {
   const g = world.glider;
-  const fwd = [Math.cos(g.heading), 0, Math.sin(g.heading)];
-  cam.x = g.x - fwd[0] * 26;
-  cam.y = g.alt + 8;
-  cam.z = g.z - fwd[2] * 26;
+  cam.psi = g.heading;
+  const a = camAnchor(g);
+  cam.x = a[0];
+  cam.y = a[1];
+  cam.z = a[2];
   cam.roll = 0;
   cam.ready = true;
 }
 
 function camStep(dt) {
   const g = world.glider;
-  const fwd = [Math.cos(g.gamma) * Math.cos(g.heading), Math.sin(g.gamma), Math.cos(g.gamma) * Math.sin(g.heading)];
-  const wantX = g.x - fwd[0] * 26;
-  const wantY = g.alt + 7.5;
-  const wantZ = g.z - fwd[2] * 26;
   if (!cam.ready) { camInit(); return; }
-  // Two time constants: the position catches up in about a third of a second, the roll slower,
-  // so a quick stick flick reads as the wings moving rather than the world spinning.
-  const k = 1 - Math.exp(-3.2 * dt);
-  cam.x += (wantX - cam.x) * k;
-  cam.y += (wantY - cam.y) * k;
-  cam.z += (wantZ - cam.z) * k;
+  // What the chase follows is the ship's *heading*, smoothed, and then it hangs a fixed distance
+  // back along it. Following the position instead lets the camera cut inside a turn, and with a
+  // 15 m wing and an eye 26 m back that puts the wingtip almost against the lens: a hard bank
+  // then photographs a needle bisecting the frame, which is how the last screenshot review read.
+  // At 42 m the whole planform is in shot and still close enough to see the bank in the wings.
+  cam.psi += wrapAngle(g.heading - cam.psi) * (1 - Math.exp(-2.6 * dt));
+  const a = camAnchor(g);
+  const k = 1 - Math.exp(-6.0 * dt);
+  cam.x += (a[0] - cam.x) * k;
+  cam.y += (a[1] - cam.y) * k;
+  cam.z += (a[2] - cam.z) * k;
   const groundBelow = heightAt(world.height, cam.x, cam.z);
   if (cam.y < groundBelow + 4) cam.y = groundBelow + 4;
-  cam.roll += (g.bank * 0.45 - cam.roll) * (1 - Math.exp(-2.4 * dt));
+  // The frame banks with the ship, strongly. A sailplane's whole instrument is the horizon, and
+  // a camera that refuses to roll makes a 45 degree thermal turn look like a level one -- and
+  // leaves the wing edge-on, which is the one angle at which a wing disappears.
+  cam.roll += (g.bank * CAM_ROLL - cam.roll) * (1 - Math.exp(-2.0 * dt));
 }
 
 function camView() {
   const g = world.glider;
   const fx = Math.cos(g.heading);
   const fz = Math.sin(g.heading);
-  const cx = g.x + fx * 60;
-  const cy = g.alt + 6;
-  const cz = g.z + fz * 60;
+  // Ahead of the ship rather than at it, so there is sky to fly into in the frame; and because the
+  // eye sits to the left, the ship lands right of centre instead of sliding about the picture.
+  const cx = g.x + fx * 45;
+  const cy = g.alt + 5;
+  const cz = g.z + fz * 45;
   cam.cx = cx; cam.cy = cy; cam.cz = cz;
-  const tilt = cam.roll;
-  const up = [Math.sin(tilt) * 0.55, Math.cos(tilt), 0];
+  // Roll about the line of sight. The frame used to be handed `up = [sin(roll), cos(roll), 0]`,
+  // which is a roll about the world z axis: a look-at basis throws away the part of `up` that
+  // lies along the view direction, so flying along x the picture never banked at all and only
+  // headings near z tilted. Build the level basis, then turn its up axis about the forward axis.
+  const dx = cx - cam.x;
+  const dy = cy - cam.y;
+  const dz = cz - cam.z;
+  const fl = Math.hypot(dx, dy, dz) || 1;
+  const f = [dx / fl, dy / fl, dz / fl];
+  const r = [f[2], 0, -f[0]];                       // up_world x f, as render.js builds it
+  const rl = Math.hypot(r[0], r[2]) || 1;
+  r[0] /= rl;
+  r[2] /= rl;
+  const u = [f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]];
+  const cc = Math.cos(cam.roll);
+  const ss = Math.sin(cam.roll);
+  const up = [u[0] * cc + r[0] * ss, u[1] * cc + r[1] * ss, u[2] * cc + r[2] * ss];
   return { eye: [cam.x, cam.y, cam.z], center: [cx, cy, cz], up, fovy: 1.05 };
 }
 
@@ -124,7 +167,7 @@ function step(dt) {
   if (world.sky === null) return;
   const g = world.glider;
   world.sky.step(dt);
-  const stick = world.handsOff ? { aileron: 0, elevator: 0 } : world.stick;
+  const stick = world.handsOff ? NO_STICK : stickNow();
   const ground = heightAt(world.height, g.x, g.z);
   g.step(stick, dt, world.sky, ground);
   world.time += dt;
@@ -215,6 +258,10 @@ function hud() {
   dom.varioFill.style.background = w > 0 ? 'var(--lift)' : 'var(--sink)';
 
   dom.markDist.textContent = `${(d / 1000).toFixed(1)} km`;
+  // Which way to turn. Everything else in the panel is a number about the leg; this is the only
+  // thing that says where the leg is, and without it the turnpoint is a rumour.
+  const rel = Math.atan2(mark.z - g.z, mark.x - g.x) - g.heading;
+  dom.bearing.style.transform = `rotate(${((rel * 180) / Math.PI).toFixed(1)}deg)`;
   dom.markName.textContent = world.task.done ? 'task complete' : mark.label;
   dom.need.textContent = need > 0
     ? `${Math.round(need)} m to spare`
@@ -233,18 +280,31 @@ function headwindTo(g, mark) {
 }
 
 // --- input --------------------------------------------------------------
+// Two channels, and the model reads whichever one is holding the stick.
+//
+// They used to write into one shared `world.stick`, and `readKeys()` runs on every animation
+// frame: a finger's value was overwritten with the keyboard's zeroes before the physics saw it,
+// so on a phone you could press and drag as hard as you liked and the sailplane never answered.
+// It showed up as a screenshot taken with the stick held at half deflection for six seconds
+// coming back with wings level, which is not what half aileron does.
 const keys = new Set();
+const NO_STICK = { aileron: 0, elevator: 0 };
+const input = { key: { aileron: 0, elevator: 0 }, drag: null };
 
 function readKeys() {
-  if (world.handsOff) return;
   let a = 0;
   let e = 0;
   if (keys.has('ArrowLeft') || keys.has('KeyA')) a -= 1;
   if (keys.has('ArrowRight') || keys.has('KeyD')) a += 1;
   if (keys.has('ArrowUp') || keys.has('KeyW')) e += 1;
   if (keys.has('ArrowDown') || keys.has('KeyS')) e -= 1;
-  world.stick.aileron = a;
-  world.stick.elevator = e;
+  input.key.aileron = a;
+  input.key.elevator = e;
+}
+
+/** A finger on the glass outranks the keyboard, because you cannot miss the one you are holding. */
+function stickNow() {
+  return input.drag === null ? input.key : input.drag;
 }
 
 let dragId = null;
@@ -253,6 +313,7 @@ let dragOrigin = null;
 function pointerStart(ev) {
   if (world.handsOff || dragId !== null) return;
   dragId = ev.pointerId;
+  input.drag = { aileron: 0, elevator: 0 };
   dragOrigin = { x: ev.clientX, y: ev.clientY };
   const pad = 84;
   dom.pad.style.left = `${clamp(ev.clientX, pad, window.innerWidth - pad) - 84}px`;
@@ -265,16 +326,15 @@ function pointerMove(ev) {
   if (ev.pointerId !== dragId) return;
   const dx = clamp((ev.clientX - dragOrigin.x) / 62, -1, 1);
   const dy = clamp((ev.clientY - dragOrigin.y) / 62, -1, 1);
-  world.stick.aileron = dx;
-  world.stick.elevator = -dy;
+  input.drag.aileron = dx;
+  input.drag.elevator = -dy;
   dom.knob.style.transform = `translate(${dx * 46}px, ${dy * 46}px)`;
 }
 
 function pointerEnd(ev) {
   if (ev.pointerId !== dragId) return;
   dragId = null;
-  world.stick.aileron = 0;
-  world.stick.elevator = 0;
+  input.drag = null;
   dom.pad.classList.remove('show');
 }
 
@@ -348,7 +408,7 @@ function fatal(message) {
 
 function main() {
   for (const n of ['world', 'alt', 'spd', 'vz', 'varioFill', 'markDist', 'markName', 'need', 'caption',
-    'pad', 'knob', 'cards', 'hintDay', 'overKicker', 'overTitle', 'overLine', 'overScore']) {
+    'pad', 'knob', 'bearing', 'cards', 'hintDay', 'overKicker', 'overTitle', 'overLine', 'overScore']) {
     dom[n] = id(n);
   }
   for (const k of ['0', '1', '2', 'over']) dom[`card${k}`] = id(`card-${k}`);
@@ -409,8 +469,10 @@ window.cloudbase = {
   },
   setStick(aileron, elevator) {
     world.handsOff = false;
-    world.stick.aileron = aileron;
-    world.stick.elevator = elevator;
+    input.drag = { aileron, elevator };
+  },
+  releaseStick() {
+    input.drag = null;
   },
   launch,
   /** Put the cards away and take the stick, the way the Launch button does. */
@@ -445,6 +507,7 @@ window.cloudbase = {
     return {
       t: world.time, day: world.day, x: g.x, z: g.z, alt: g.alt, agl: g.agl,
       ias: g.ias * 3.6, tas: g.v, vz: g.wAir, bank: g.bankDeg, gamma: g.gamma,
+      stick: { ...stickNow() },
       heading: g.heading, n: g.n, clouds: world.sky.clouds.length, parcels: world.sky.parcels.length,
       cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
       taskIndex: world.task.index, taskDone: world.task.done, landed: g.landed,

@@ -42,6 +42,14 @@
   #task { top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); text-align: right; }
   #task b { font: 700 20px/1.2 "DejaVu Sans Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
   #task .sub { font-size: 11px; opacity: 0.7; letter-spacing: 0.06em; }
+  /* Which way to turn: an arrow that points at the turnpoint relative to the nose. */
+  #task .leg { display: flex; align-items: center; gap: 11px; }
+  #bearing {
+    width: 34px; height: 34px; flex: 0 0 34px; border-radius: 50%;
+    border: 1px solid var(--edge); background: rgba(244, 239, 228, 0.08);
+    display: grid; place-items: center;
+  }
+  #bearing span { display: block; font-size: 19px; line-height: 1; color: var(--lift); }
   #varioBar { width: 118px; height: 5px; border-radius: 3px; margin-top: 5px;
     background: rgba(244, 239, 228, 0.16); overflow: hidden; }
   #varioFill { height: 100%; width: 50%; background: var(--sink); }
@@ -133,8 +141,13 @@
     <div id="varioBar"><div id="varioFill"></div></div>
   </div>
   <div class="panel" id="task">
-    <b id="markDist">0.0 km</b>
-    <div class="sub" id="markName">turnpoint</div>
+    <div class="leg">
+      <div id="bearing"><span>&#8593;</span></div>
+      <div>
+        <b id="markDist">0.0 km</b>
+        <div class="sub" id="markName">turnpoint</div>
+      </div>
+    </div>
     <div class="sub" id="need">0 m needed</div>
   </div>
   <div id="pad"><div id="knob"></div></div>
@@ -149,7 +162,10 @@
     <p>You are flying a sailplane over the valley at four in the afternoon. The sun has been
       warming the south-facing slopes all day, and the air over those slopes is coming off the
       ground in columns &mdash; thermals. They rise, they widen, and where they reach the damp
-      layer the water appears: <b>every cloud you can see is the top of a column of lift</b>.</p>
+      layer the water appears: <b>every cloud is the top of a column of rising air</b>.</p>
+    <p>The wind is up there too, and it shears the columns over, so a cloud leans downwind of the
+      lift that built it &mdash; nearly two kilometres at cloudbase today. Aim at the ground under
+      the <i>upwind</i> edge of the cloud, not at its middle.</p>
     <p>Sink at about 1&nbsp;metre a second and you have twenty minutes of flying. Find a column,
       circle in it, and you can cross the county and be home for tea.</p>
     <div class="foot"><button data-next="1">Keep going</button><div class="dots"><i class="on"></i><i></i><i></i></div></div>
@@ -159,7 +175,8 @@
     <h2>Three numbers, and the sky.</h2>
     <dl>
       <dt>ALT</dt><dd>height over the ground. When it reaches zero, so do you.</dd>
-      <dt>km/h</dt><dd>airspeed the wing feels. Below about 75 it stops flying; above 130 you are paying for it.</dd>
+      <dt>km/h</dt><dd>the speed the wing feels. 103 is the fastest ground for the height it costs; 78 is as slow as it flies and 180 as fast as you should.</dd>
+      <dt>&#8593;</dt><dd>on the right: which way to turn to point at the turnpoint, and how far it is.</dd>
       <dt>VARIO</dt><dd>how the air is moving vertically: amber climbing, blue sinking. It is the only instrument that tells you where the lift is.</dd>
     </dl>
     <p>The panel on the right says how far the next turnpoint is and how much height you need to
@@ -172,7 +189,7 @@
     <h2>The stick, and where to point it.</h2>
     <dl>
       <dt>&larr; &rarr;</dt><dd>roll. Bank to turn; a steep turn is how you stay inside a narrow column.</dd>
-      <dt>&uarr; &darr;</dt><dd>elevator. Pulling trades speed for height, pushing trades height for speed. There is no throttle.</dd>
+      <dt>&uarr; &darr;</dt><dd>elevator, which selects a <i>speed</i> rather than a direction: back stick for 78 km/h, forward for 180. The height each one costs is the game.</dd>
       <dt>drag</dt><dd>on a phone: press anywhere and drag. Left and right rolls, up and back pitches.</dd>
     </dl>
     <p>Fly at about 100&nbsp;km/h between the clouds and slow down to 80 when the variometer goes
