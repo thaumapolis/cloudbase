@@ -42,7 +42,9 @@ export const SUN = (() => {
 /** Sky colours at the three places they matter. The terrain fogs into the second one. */
 const SKY_ZENITH = [0.09, 0.26, 0.47];
 const SKY_HORIZON = [0.74, 0.78, 0.82];
-const SKY_GROUND = [0.55, 0.56, 0.58];
+// The ground the sky shows below its own horizon line has to be the colour the terrain has
+// already become at the far edge of the clipmap, or the world ends in a visible line.
+const SKY_GROUND = [0.70, 0.745, 0.80];
 
 const VS_SKY = `#version 300 es
 layout(location = 0) in vec2 aQuad;
@@ -139,6 +141,7 @@ uniform vec2 uField;        // the airfield
 uniform float uFieldDir;    // runway bearing
 uniform vec4 uShadow[12];   // x, z, radius, strength -- the ground each cloud is darkening
 uniform int uShadowCount;
+uniform vec3 uMark;         // x, z, 1.0 when a turnpoint is on the ground below
 out vec4 frag;
 
 float hash(vec2 p) {
@@ -206,13 +209,13 @@ void main() {
   // Below about a pixel and a half of ground a hedge is no longer a hedge, it is a grey wash,
   // and letting it alias is what turned the middle distance into a screen door.
   ink *= 1.0 - smoothstep(3.0, 9.0, px);
-  col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.85);
+  col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.62);
 
   // The cultivation itself: rows twelve metres apart, running whichever way the driver started,
   // and gone before they can beat against the pixel grid.
   float rdirA = hash(cell + 1.7) * 3.14159;
   vec2 rdir = vec2(cos(rdirA), sin(rdirA));
-  col *= 1.0 - 0.10 * (1.0 - smoothstep(1.2, 4.5, px))
+  col *= 1.0 - 0.045 * (1.0 - smoothstep(0.5, 2.2, px))
              * (0.5 + 0.5 * sin(dot(R, rdir) * 0.5061));
 
   // Past a few hundred metres of ground per pixel a field is smaller than a pixel.  What reaches
@@ -229,9 +232,19 @@ void main() {
   // The river: same centreline the physics cut its valley with, dark water with hedgerow banks.
   float rz = 8200.0 + 2300.0 * sin(P.x * 0.00028) + 850.0 * sin(P.x * 0.00073 + 1.7);
   float dr = abs(P.y - rz);
-  col = mix(col, vec3(0.16, 0.24, 0.15), (1.0 - smoothstep(66.0, 190.0, dr)) * 0.75);
-  vec3 wr = mix(uHorizon * 0.60, vec3(0.09, 0.15, 0.20), 0.62);
-  col = mix(col, wr, 1.0 - smoothstep(30.0, 52.0, dr));
+  col = mix(col, vec3(0.17, 0.245, 0.155), (1.0 - smoothstep(48.0, 140.0, dr)) * 0.7);
+  // Water. A river reads from a kilometre up because it is the darkest line in its valley, not
+  // the brightest: with the sun this high you are looking through the surface at the bed, and the
+  // sky is only mirrored where the surface comes near to edge-on. The version before this mixed a
+  // fixed pale blue into a seventy metre ribbon, and the map came out with a motorway across it.
+  vec3 vw = normalize(vView);
+  float water = 1.0 - smoothstep(9.0, 22.0, dr);
+  vec3 wr = mix(vec3(0.05, 0.075, 0.085), uHorizon * 0.9, 1.0 - smoothstep(0.0, 0.14, -vw.y));
+  // Where the surface mirrors the sun rather than the whole sky, a river blazes -- at the one
+  // depression angle that puts the reflection in your eye, which is why it is a line of glare in
+  // one part of the valley and ink in the next.
+  float glint = pow(max(dot(normalize(vec3(vw.x, -vw.y, vw.z)), uSun), 0.0), 120.0);
+  col = mix(col, wr + vec3(1.0, 0.93, 0.76) * glint * 0.9, water);
 
   // The airfield: a mown oval, the strip, and an aiming circle, so the one place that matters can
   // be found from ten kilometres without an instrument.
@@ -242,8 +255,21 @@ void main() {
   col = mix(col, vec3(0.355, 0.475, 0.225), 1.0 - smoothstep(0.82, 0.99, oval));
   float strip = (abs(qr.y) < 11.0 && abs(qr.x) < 330.0) ? 1.0 : 0.0;
   col = mix(col, vec3(0.285, 0.345, 0.195), strip);
-  float ring = abs(length(q / 190.0) - 1.0);
-  col = mix(col, vec3(0.90, 0.90, 0.88), (1.0 - smoothstep(1.6, 3.2, ring)) * 0.8);
+  // The aiming circle is a line 190 m out and a dozen metres wide. It used to be written in units
+  // of its own radius, which put the white between 500 and 800 m from the field and laid a
+  // motorway across the valley floor -- the brightest thing in the picture, twice.
+  float ring = abs(length(q) - 190.0);
+  col = mix(col, vec3(0.66, 0.65, 0.56),
+    (1.0 - smoothstep(7.0, 15.0, ring)) * (1.0 - smoothstep(3.0, 9.0, px)) * 0.8);
+
+  // The turnpoint of the leg, painted on the ground: a cream ring 460 m across and a dot in its
+  // middle. The beacon above it is what you can see from ten kilometres; this is what tells you
+  // that you are over the place rather than merely pointing at it. Below a pixel and a half of
+  // ground it would only flicker, so it lets go of the eye on the same ramp the hedgerows do.
+  float dm = length(P - uMark.xy);
+  float markInk = uMark.z * (1.0 - smoothstep(3.0, 9.0, px));
+  col = mix(col, vec3(0.80, 0.77, 0.65), markInk * (1.0 - smoothstep(16.0, 34.0, abs(dm - 230.0))) * 0.85);
+  col = mix(col, vec3(0.84, 0.80, 0.68), markInk * (1.0 - smoothstep(0.0, 26.0, dm)) * 0.8);
 
   // Light: a warm low sun, cool sky from above, and the ground's own bounce.
   float lam = max(dot(vNormal, uSun), 0.0);
@@ -274,9 +300,14 @@ void main() {
   float az = max(dot(normalize(vec2(vd.x, vd.z) + vec2(1e-5)), sd), 0.0);
   vec3 haze = mix(uFogGround, uFogGround * vec3(1.34, 1.11, 0.86), pow(az, 1.7) * 0.85);
   // Right at the horizon there is enough air in the way for the ground to simply be sky.
-  haze = mix(haze, uHorizon, 1.0 - smoothstep(0.0, 0.035, -vd.y));
-  float fg = 1.0 - exp(-pow(vDist / 26000.0, 1.5));
-  lit = mix(lit, haze, clamp(fg, 0.0, 1.0));
+  float fg = 1.0 - exp(-pow(vDist / 13000.0, 1.15));
+  // ...and the last step to the sky's own colour is taken by distance, because anything gated on
+  // *depression angle* instead draws that angle: on flat country the two-degree contour is a long
+  // pale curve across the middle of the picture, running parallel to the horizon and impossible to
+  // mistake for anything but a shoreline. There is no shoreline. The convergence is left to the
+  // air, and the azimuthal warmth survives it because the far colour carries the same wedge.
+  vec3 far = mix(haze, uHorizon, clamp(1.0 - exp(-pow(vDist / 17000.0, 1.4)), 0.0, 1.0));
+  lit = mix(lit, far, clamp(fg, 0.0, 1.0));
   frag = vec4(lit, 1.0);
 }`;
 
@@ -299,6 +330,7 @@ out float vSeed;
 out float vFog;
 out float vUnder;
 out float vAlt;
+out float vSoft;
 void main() {
   vec3 world = iPuff + uRight * (aCorner.x * iRadius) + uUp * (aCorner.y * iRadius);
   vUv = aCorner;
@@ -308,6 +340,11 @@ void main() {
   // Metres below this cloud's floor: negative inside it, positive in the clear air underneath.
   vUnder = iBaseTop.x - world.y;
   vAlt = clamp((world.y - iBaseTop.x) / max(iBaseTop.y - iBaseTop.x, 60.0), 0.0, 1.0);
+  // How soft the base cut is for this puff: a fixed number of metres would be a razor on a
+  // 200 m turret and a smear on a 1 km one, and it is the razor that draws a straight line
+  // across a soft sprite. A tenth of the puff's own radius keeps the floor flat-looking at
+  // every size and never leaves a chord you can measure with a ruler.
+  vSoft = clamp(iRadius * 0.10, 22.0, 110.0);
   vFog = 1.0 - exp(-pow(length(world - uCam) / uFogFar, 1.5));
   gl_Position = uVP * vec4(world, 1.0);
 }`;
@@ -321,6 +358,7 @@ in float vSeed;
 in float vFog;
 in float vUnder;
 in float vAlt;
+in float vSoft;
 uniform vec3 uSunTint;
 uniform vec3 uShade;
 uniform vec3 uFogGround;
@@ -351,7 +389,7 @@ void main() {
   // lands every puff at the same altitude and the bases come out flat and level -- the line a
   // pilot steers by, and the one a cotton-wool billboard can never give you.  The ramp is about
   // twenty metres of world height, not of the sprite, so it stays crisp at ten kilometres.
-  a *= 1.0 - smoothstep(-8.0, 20.0, vUnder);
+  a *= 1.0 - smoothstep(-vSoft * 0.5, vSoft, vUnder);
   if (a < 0.004) discard;
   float l = clamp(vLight, 0.0, 1.0);
   vec3 col = mix(uShade, uSunTint, pow(l, 0.7));
@@ -361,7 +399,10 @@ void main() {
   col *= mix(0.60, 1.0, smoothstep(0.0, 0.45, vAlt));
   // The sun-side rim is the brightest thing in the sky, and it is what tells you where the sun
   // is when the cloud is between you and it.
-  col += vec3(0.34, 0.26, 0.14) * pow(max(0.0, 1.0 - r * 1.35), 6.0) * l * l;
+  // The sun-side rim. Held to the puffs that are actually in the sun, because every overlapping
+  // puff used to add its own patch of glare and a cumulus came out dotted with lit hotspots like
+  // a plate of drops.
+  col += vec3(0.09, 0.07, 0.035) * pow(max(0.0, 1.0 - r * 1.35), 9.0) * smoothstep(0.72, 1.0, l);
   col = mix(col, uFogGround, clamp(vFog, 0.0, 1.0));
   frag = vec4(col, a);
 }`;
@@ -372,11 +413,14 @@ layout(location = 1) in vec3 aNormal;
 layout(location = 2) in float aTint;
 uniform mat4 uVP;
 uniform mat4 uModel;
+uniform float uFadeH;       // metres over which a beacon thins out; enormous for a solid body
 out vec3 vNormal;
 out float vTint;
+out float vUp;
 void main() {
   vNormal = mat3(uModel) * aNormal;
   vTint = aTint;
+  vUp = clamp(aPos.y / uFadeH, 0.0, 1.0);
   gl_Position = uVP * uModel * vec4(aPos, 1.0);
 }`;
 
@@ -384,6 +428,7 @@ const FS_MESH = `#version 300 es
 precision highp float;
 in vec3 vNormal;
 in float vTint;
+in float vUp;
 uniform vec3 uSun;
 uniform vec3 uTints[6];
 uniform vec3 uFogGround;
@@ -397,7 +442,10 @@ void main() {
   vec3 lit = col * (0.42 + 0.66 * lam * vec3(1.04, 0.98, 0.9));
   lit += vec3(0.06, 0.09, 0.13) * (0.5 + 0.5 * n.y);
   lit = mix(lit, uFogGround, clamp(uFog, 0.0, 1.0));
-  frag = vec4(lit, uAlpha);
+  // A light taper with height: the base is where the place is, and the top still has to survive
+  // against clean sky at the horizon, where a beacon that faded out before its crown is simply a
+  // smudge on the ground line.
+  frag = vec4(lit, uAlpha * (1.0 - 0.55 * vUp * vUp));
 }`;
 
 function compile(gl, type, src) {
@@ -476,6 +524,12 @@ function gliderMesh() {
       order = [a, d, c, b];
       nx = -nx; ny = -ny; nz = -nz;
     }
+    // Four corners are not a primitive. These go into a `TRIANGLES` array, which reads three at a
+    // time and takes the first vertex of the next quad along for the fourth -- so until this was
+    // split, every aircraft and every turnpoint marker in the scene was drawn as a crumpled star
+    // of shards with two thirds of its faces missing. Six vertices, and the two halves share the
+    // diagonal a-c so the winding of both matches the face normal.
+    order = [order[0], order[1], order[2], order[0], order[2], order[3]];
     for (const v of order) {
       pos.push(v[0], v[1], v[2]);
       nrm.push(nx, ny, nz);
@@ -620,6 +674,9 @@ export const RINGS = [
   { cell: 200, hole: 16 },
   { cell: 400, hole: 16 },
   { cell: 800, hole: 16 },
+  // One more ring than looks reasonable: the drawn ground has to out-run the haze, because the
+  // alternative is a horizon where the landscape stops and the sky's floor begins.
+  { cell: 1600, hole: 16 },
 ];
 const GRID = 64;
 
@@ -651,11 +708,11 @@ export function createRenderer(canvas, heightmap) {
     ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uGround']);
   const terrain = program(gl, VS_TERRAIN, FS_TERRAIN,
     ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uFogGround',
-      'uField', 'uFieldDir', 'uShadow', 'uShadowCount']);
+      'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark']);
   const cloud = program(gl, VS_CLOUD, FS_CLOUD,
     ['uVP', 'uRight', 'uUp', 'uCam', 'uFogFar', 'uSunTint', 'uShade', 'uFogGround']);
   const mesh = program(gl, VS_MESH, FS_MESH,
-    ['uVP', 'uModel', 'uSun', 'uTints', 'uFogGround', 'uFog', 'uAlpha']);
+    ['uVP', 'uModel', 'uFadeH', 'uSun', 'uTints', 'uFogGround', 'uFog', 'uAlpha']);
 
   // --- buffers
   const quadBuf = gl.createBuffer();
@@ -729,7 +786,10 @@ export function createRenderer(canvas, heightmap) {
     return { vao, count: m.pos.length / 3 };
   }
   const ship = makeMeshMesh(gliderMesh());
-  const marker = makeMeshMesh(markerMesh(150, 950));
+  // A pencil, not a pillar. A 300 m cylinder 950 m tall is a slab the size of a village when you
+  // come into it, and a grey smear against the horizon when you do not; 140 m across and 620 m
+  // up stays a line, which is all a turnpoint marker has ever needed to be.
+  const marker = makeMeshMesh(markerMesh(70, 620));
 
   const vp = new Float32Array(16);
   const view = new Float32Array(16);
@@ -780,7 +840,10 @@ export function createRenderer(canvas, heightmap) {
         const o = k * PUFF_FLOATS;
         const rad = p.r * c.r * (1 - 0.3 * p.h);
         puffData[o] = c.x + p.dx * c.r;
-        puffData[o + 1] = c.base + p.h * depth + rad * 0.35;
+        // The puff centre, with nothing added: the base cut needs to know where the puff really
+        // is, and lifting it used to be how the underside got a horizontal shelf sticking out
+        // past the cloud's own silhouette.
+        puffData[o + 1] = c.base + p.h * depth;
         puffData[o + 2] = c.z + p.dz * c.r;
         puffData[o + 3] = rad;
         // Sunlit on top and on the side the low sun is coming from; the base of a cumulus is
@@ -866,6 +929,9 @@ export function createRenderer(canvas, heightmap) {
     gl.uniform1i(terrain.u.uShadowCount, shadows);
     gl.uniform2f(terrain.u.uField, FIELD.x, FIELD.z);
     gl.uniform1f(terrain.u.uFieldDir, FIELD.runwayBearing);
+    const mark = v.markers !== undefined && v.markers.length > 0 ? v.markers[0] : null;
+    gl.uniform3f(terrain.u.uMark, mark === null ? 0 : mark.x, mark === null ? 0 : mark.z,
+      mark === null ? 0 : 1);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, cellBuf);
     gl.enableVertexAttribArray(0);
@@ -889,7 +955,8 @@ export function createRenderer(canvas, heightmap) {
       gl.uniformMatrix4fv(mesh.u.uVP, false, vp);
       gl.uniform3fv(mesh.u.uSun, v.sun);
       gl.uniform3f(mesh.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
-      gl.uniform1f(mesh.u.uAlpha, 0.2);
+      gl.uniform1f(mesh.u.uAlpha, 0.3);
+      gl.uniform1f(mesh.u.uFadeH, 620);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
@@ -953,14 +1020,22 @@ export function createRenderer(canvas, heightmap) {
     const g = v.glider;
     const cg = Math.cos(g.gamma);
     const fwd = [cg * Math.cos(g.heading), Math.sin(g.gamma), cg * Math.sin(g.heading)];
-    let rr = [fwd[2], 0, -fwd[0]];
+    // The mesh is stated as +x forward, +y up, +z right wing, and these three columns are that
+    // frame in the world. Right is forward x world-up, which puts +z over the right wing; up then
+    // comes out of right x forward. Getting either of those the other way round does not mirror
+    // the aircraft -- the determinant stays +1 -- it turns it through 180 degrees about its own
+    // axis, which is how a sailplane spent its whole life flying along with its canopy under the
+    // belly and its fin pointing at the ground. Only ever seen from directly astern, it looked
+    // like a line and nothing was wrong.
+    let rr = [-fwd[2], 0, fwd[0]];
     const rn = Math.hypot(rr[0], rr[1], rr[2]) || 1;
     rr = [rr[0] / rn, rr[1] / rn, rr[2] / rn];
     const cb = Math.cos(g.bank);
     const sb = Math.sin(g.bank);
+    const up0 = [rr[1] * fwd[2] - rr[2] * fwd[1], rr[2] * fwd[0] - rr[0] * fwd[2],
+      rr[0] * fwd[1] - rr[1] * fwd[0]];
     // Roll the wing about the flight path: right wing down is positive bank.
-    const up0 = [fwd[1] * rr[2] - fwd[2] * rr[1], fwd[2] * rr[0] - fwd[0] * rr[2], fwd[0] * rr[1] - fwd[1] * rr[0]];
-    const r2 = [rr[0] * cb + up0[0] * sb, rr[1] * cb + up0[1] * sb, rr[2] * cb + up0[2] * sb];
+    const r2 = [rr[0] * cb - up0[0] * sb, rr[1] * cb - up0[1] * sb, rr[2] * cb - up0[2] * sb];
     const u2 = [r2[1] * fwd[2] - r2[2] * fwd[1], r2[2] * fwd[0] - r2[0] * fwd[2], r2[0] * fwd[1] - r2[1] * fwd[0]];
     model[0] = fwd[0]; model[1] = fwd[1]; model[2] = fwd[2]; model[3] = 0;
     model[4] = u2[0]; model[5] = u2[1]; model[6] = u2[2]; model[7] = 0;
@@ -973,6 +1048,7 @@ export function createRenderer(canvas, heightmap) {
     gl.uniform3f(mesh.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
     const dship = Math.hypot(g.x - eye[0], g.y - eye[1], g.z - eye[2]);
     gl.uniform1f(mesh.u.uFog, clamp(1 - Math.exp(-Math.pow(dship / 9500, 1.7)), 0, 1));
+    gl.uniform1f(mesh.u.uFadeH, 1e5);
     gl.uniform1f(mesh.u.uAlpha, 1);
     gl.uniform3fv(mesh.u.uTints, new Float32Array([
       0.93, 0.93, 0.95, 0.16, 0.17, 0.2, 0.78, 0.30, 0.16, 0, 0, 0, 0, 0, 0, 0, 0, 0,
