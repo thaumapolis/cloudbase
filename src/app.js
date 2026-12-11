@@ -59,7 +59,7 @@ export function launch(day) {
   world.sky = new Sky(DAY_SEED + day * 173, world.height, SUN);
   const ground = heightAt(world.height, FIELD.x, FIELD.z);
   const first = taskOfDay(day).marks[1];
-  const start = { x: FIELD.x + 6400, z: FIELD.z + 5200 };
+  const start = { x: FIELD.x + 2600, z: FIELD.z - 600 };
   const heading = Math.atan2(first.z - start.z, first.x - start.x);
   world.glider = new Glider(start.x, start.z, ground + 900, heading, 27);
   world.task = taskOfDay(day);
@@ -419,6 +419,21 @@ window.cloudbase = {
     hideCards();
   },
   /** What the renderer says it drew, including the framebuffer sample when asked for one. */
+  /** Where this frame's clouds land on the screen, in normalised device coordinates. */
+  cloudFrame() {
+    renderFrame();
+    const seen = [];
+    for (const c of world.sky.clouds) {
+      const n = renderer.project(c.x, (c.base + c.top) / 2, c.z);
+      if (n.w > 0 && Math.abs(n.x) < 1.1 && Math.abs(n.y) < 1.1) {
+        seen.push({ x: Number(n.x.toFixed(2)), y: Number(n.y.toFixed(2)), r: Math.round(c.r),
+          top: Math.round(c.top), opacity: Number(c.opacity.toFixed(2)), feed: c.feed,
+          distance: Math.round(Math.hypot(c.x - world.glider.x, c.z - world.glider.z)) });
+      }
+    }
+    return { clouds: world.sky.clouds.length, packets: world.sky.packets.length, inFrame: seen.length,
+      sample: seen.slice(0, 6) };
+  },
   /** What the renderer says it drew, after painting one more frame. */
   info() {
     renderFrame();

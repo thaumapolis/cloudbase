@@ -25,7 +25,7 @@ export const MAP_SAMPLES = 512;
 export const MAP_CELL = MAP_SIZE / MAP_SAMPLES;
 
 /** The ridge runs WNW-ESE across the north half of the map, ~25 km long. */
-export const RIDGE = { x: 0, z: -12000, length: 26000, width: 2600, bearing: -0.22, height: 300 };
+export const RIDGE = { x: 0, z: -8500, length: 26000, width: 3000, bearing: -0.22, height: 400 };
 /** The airfield sits in the valley south of the ridge, which is the sheltered side. */
 export const FIELD = { x: 6200, z: 2600, runwayBearing: -0.22 };
 
@@ -48,8 +48,8 @@ export function generateHeightmap(seed) {
     for (let i = 0; i < MAP_SAMPLES; i += 1) {
       const x = (i + 0.5) * MAP_CELL - MAP_SIZE / 2;
       // Rolling farmland, low and soft: this is what the valley floor is made of.
-      let y = 40 + 26 * fbm(p, x * 0.00035, z * 0.00035, 4);
-      y += 7 * fbm(q, x * 0.0016, z * 0.0016, 3);
+      let y = 42 + 52 * fbm(p, x * 0.00035, z * 0.00035, 4);
+      y += 11 * fbm(q, x * 0.0016, z * 0.0016, 3);
 
       // The ridge: a Gaussian cross-section stretched along its bearing, with its own
       // lumps so the skyline is not a sausage.
@@ -66,7 +66,7 @@ export function generateHeightmap(seed) {
       // Far hills along the northern edge, so the horizon has a line and the task has a
       // boundary you can see rather than a number on an instrument.
       const north = clamp((-z - 17000) / 7000, 0, 1);
-      y += 380 * north * (0.55 + 0.45 * fbm(p, x * 0.0004, z * 0.0004, 3));
+      y += 470 * north * (0.55 + 0.45 * fbm(p, x * 0.0004, z * 0.0004, 3));
 
       // The river meanders east-west through the valley and cuts its bed. Its centreline is
       // `riverZ` -- sines rather than noise, deliberately: the fragment shader draws the same

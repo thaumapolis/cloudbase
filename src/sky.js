@@ -171,37 +171,84 @@ export class Sky {
       p.step(Math.min(left, 6), windAt(p.y));
       left -= 6;
     }
-    if (!p.dead) {
-      this.packets.push(p);
-      this.own(s, p);
-    }
+    if (!p.dead) this.packets.push(p);
   }
 
-  /** Attach a packet to the cloud its source is feeding, growing that cloud. */
-  own(s, p) {
-    let c = this.clouds.find((k) => k.source === s);
-    if (p.y < LCL - 120) return;
-    if (c === undefined) {
-      c = {
-        x: p.x, z: p.z, base: LCL, top: LCL, r: 420, opacity: 0, supply: 0, source: s,
-        seed: s.seed, puffs: makePuffs(s.seed),
-      };
-      this.clouds.push(c);
+  /**
+   * The cloud field, derived from the convection frame by frame.
+   *
+   * For every source, count the columns that have currently reached the damp layer, take the
+   * height the tallest got, and average where they are -- averaged, because a packet drifts with
+   * the wind as it climbs, so the cloud ends up downwind of the ground it came from. That
+   * displacement is not a fudge: it is why a pilot aims at where the lift *was* rather than under
+   * the cloud, and it costs nothing here because the drift is already in the packets.
+   *
+   * A cloud that stops being fed keeps drifting and evaporates. That is the only way "the thermal
+   * has gone" can be legible from the cockpit.
+   */
+  skyField(dt) {
+    for (const c of this.clouds) c.feed = 0;
+    const feed = new Map();
+    for (const p of this.packets) {
+      if (p.y < LCL - 60 || p.sourceRef === undefined) continue;
+      const k = p.sourceRef.seed;
+      let f = feed.get(k);
+      if (f === undefined) {
+        f = { n: 0, x: 0, z: 0, top: LCL, w: 0 };
+        feed.set(k, f);
+      }
+      f.n += 1;
+      f.x += p.x;
+      f.z += p.z;
+      if (p.y > f.top) f.top = p.y;
+      if (p.climb > f.w) f.w = p.climb;
     }
-    c.supply = Math.min(c.supply + 1, 26);
-    c.top = Math.max(c.top, p.y);
+    for (const [k, f] of feed) {
+      let c = this.clouds.find((x) => x.seed === k);
+      if (c === undefined) {
+        c = {
+          seed: k, x: f.x / f.n, z: f.z / f.n, base: LCL, top: f.top, r: 400, opacity: 0, feed: 0,
+          targetTop: f.top, targetR: 400, targetX: f.x / f.n, targetZ: f.z / f.n,
+          puffs: makePuffs(k),
+        };
+        this.clouds.push(c);
+      }
+      c.feed = f.n;
+      c.targetTop = f.top;
+      c.targetX = f.x / f.n;
+      c.targetZ = f.z / f.n;
+      // A taller cloud is a wider cloud: the spread of a column that has punched higher
+      // through the inversion is the visible sign of how much the day is giving.
+      c.targetR = 250 + 0.5 * Math.max(f.top - LCL, 100) + 240 * f.n + 150 * Math.max(f.w - 1.4, 0);
+    }
+
+    for (const c of this.clouds) {
+      const fed = c.feed > 0;
+      const d = windAt(c.base + 300);
+      if (fed) {
+        c.x += (c.targetX - c.x) * Math.min(1, dt * 0.6);
+        c.z += (c.targetZ - c.z) * Math.min(1, dt * 0.6);
+      } else {
+        c.x += d.x * dt * 0.55;
+        c.z += d.z * dt * 0.55;
+      }
+      const want = fed ? clamp(0.44 + 0.3 * (c.feed - 1), 0, 1) : 0;
+      // A cumulus builds in a couple of minutes and goes in less than one. Both rates are here
+      // because that difference is exactly what a pilot is watching for.
+      c.opacity += (want - c.opacity) * Math.min(1, dt * (want > c.opacity ? 0.5 : 0.055));
+      const topWant = fed ? Math.max(c.base + 80, c.targetTop) : c.base + 40;
+      c.top += (topWant - c.top) * Math.min(1, dt * 0.4);
+      c.r += (c.targetR - c.r) * Math.min(1, dt * 0.25);
+      if (c.opacity < 0.02 && !fed) c.dead = true;
+    }
+    this.clouds = this.clouds.filter((c) => !c.dead);
   }
 
   step(dt) {
     this.time += dt;
-    for (const p of this.packets) {
-      p.step(dt, windAt(p.y));
-      if (p.y > LCL - 60) {
-        const s = p.sourceRef;
-        if (s !== undefined) this.own(s, p);
-      }
-    }
+    for (const p of this.packets) p.step(dt, windAt(p.y));
     this.packets = this.packets.filter((p) => !p.dead);
+    this.skyField(dt);
 
     for (const s of this.sources) {
       s.next -= dt;
@@ -211,22 +258,7 @@ export class Sky {
         this.packets.push(new Packet(s.x, s.z, s.y, w0, 240 + 170 * s.q, s.seed, s));
       }
     }
-
-    // Clouds live on supply. A fed cloud piles upward; a starved one spreads and fades, which
-    // is what "the thermal has gone" looks like from the cockpit.
-    for (const c of this.clouds) {
-      const d = windAt(c.base + 300);
-      c.x += d.x * dt;
-      c.z += d.z * dt;
-      c.supply = Math.max(c.supply - dt / 26, 0);
-      const want = clamp(c.supply / 9, 0, 1);
-      c.opacity += (want - c.opacity) * Math.min(1, dt * (want > c.opacity ? 0.5 : 0.16));
-      c.r = 380 + 520 * want + 90 * hash2(c.seed, 3);
-      if (c.opacity < 0.02 && c.supply <= 0) c.dead = true;
-    }
-    this.clouds = this.clouds.filter((c) => !c.dead);
   }
-
   /**
    * Vertical air speed at a point, in m/s. Positive is lift. Every term here is a claim
    * about the atmosphere that a pilot could check with a variometer.
@@ -260,7 +292,7 @@ export class Sky {
   bestCloud() {
     let best = null;
     for (const c of this.clouds) {
-      if (best === null || c.supply > best.supply) best = c;
+      if (best === null || c.feed > best.feed) best = c;
     }
     return best;
   }

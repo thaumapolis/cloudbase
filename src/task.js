@@ -23,7 +23,7 @@ export function taskOfDay(day) {
       name: 'The ridge, out and back',
       marks: [
         { x: FIELD.x, z: FIELD.z, label: 'Launch', kind: 'start' },
-        { x: -9200, z: -9600, label: 'The ridge end', kind: 'turn' },
+        { x: -1000, z: -6000, label: 'The ridge end', kind: 'turn' },
         { x: FIELD.x, z: FIELD.z, label: 'Home', kind: 'goal' },
       ],
     },
