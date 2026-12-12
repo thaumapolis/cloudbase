@@ -179,7 +179,7 @@ export function netClimb(vario) {
 }
 
 export class Glider {
-  constructor(x, z, alt, heading, tas) {
+  constructor(x, z, alt, heading, tas, ground) {
     this.x = x;
     this.z = z;
     this.alt = alt;                 // m above sea level
@@ -190,7 +190,12 @@ export class Glider {
     this.q = 0;                     // rad/s, pitch rate
     this.bank = 0;                  // rad, right positive
     this.n = 1;
-    this.ground = alt;
+    // The height the ground is at under the ship, so `agl` means what it says from the first
+    // instant. It used to be seeded with `alt`, which made every freshly launched aircraft sit on
+    // the ground until its first physics step: the opening frame read 0 metres, and anything that
+    // asked "can I reach that field" before the first step was answered with a yes from a glider
+    // standing on the runway at nine hundred metres.
+    this.ground = ground;
     this.rollRate = 0;
     this.flying = true;
     this.landed = null;             // {why, verticalSpeed, drift, overspeed} once on the ground

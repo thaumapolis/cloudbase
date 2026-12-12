@@ -57,11 +57,14 @@ function say(text, seconds) {
 export function launch(day) {
   world.day = day;
   world.sky = new Sky(DAY_SEED + day * 173, world.height, SUN);
-  const ground = heightAt(world.height, FIELD.x, FIELD.z);
   const first = taskOfDay(day).marks[1];
   const start = { x: FIELD.x + 2600, z: FIELD.z - 600 };
+  // Nine hundred metres over the ground the aircraft is standing on. This used to measure the
+  // airfield -- 2.6 km off, and not the same hill -- and call the result the start altitude, so
+  // the opening card's "you have 900 metres" and the altimeter disagreed before a step had run.
+  const ground = heightAt(world.height, start.x, start.z);
   const heading = Math.atan2(first.z - start.z, first.x - start.x);
-  world.glider = new Glider(start.x, start.z, ground + 900, heading, 27);
+  world.glider = new Glider(start.x, start.z, ground + 900, heading, 27, ground);
   world.task = taskOfDay(day);
   world.time = 0;
   world.flying = true;
