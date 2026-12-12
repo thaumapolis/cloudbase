@@ -1,0 +1,80 @@
+# Cloudbase
+
+<!-- Front page image: tests/golden/cruise.png -->
+
+A cross-country sailplane task over a valley whose weather is simulated rather than painted: every cloud in the sky is the visible top of a column of rising air, and the game is spending 900 metres of height to get from one column to the next and home again.
+
+**▶ [Play it now](https://thaumapolis.github.io/cloudbase/)** — no install, no network, nothing to build.
+
+*About that link: it is served by GitHub Pages from this repository — the same deploy that builds the [org front page](https://thaumapolis.github.io/) copies the committed `index.html` verbatim, so the link and the artifact are one file. That deploy runs on every push to the front page plus a best-effort scheduled run, so the copy on the wall can lag this repository, usually by hours and occasionally longer. It needs the network to *load*; once loaded the page asks for nothing else. Opening [`index.html`](index.html) from disk behaves identically and needs no network at all.*
+
+![Hands-off cruise: the ridge ahead, cumulus over it, and the leg panel on the right](tests/golden/cruise.png)
+
+Every picture in this README is one of the six frames the test suite compares against (`tests/golden/`), so nothing here can show you something the shipped file does not paint.
+
+## The one claim worth checking
+
+**Every cloud base is at 1250 m, and every cloud leans about two kilometres downwind of the lift that built it.**
+
+Cumulus forms where rising air cools to its condensation level, so all the bases are at one height — that height is what a sailplane pilot calls cloudbase, and here it is the same number the sky is built with. But the wind up there is not zero: it shears each column over as it rises, so the cloud you can see is not above the lift you can use. Fly to the ground under the *upwind* edge of the cloud, not under the cloud. `tests/sky.test.mjs` asserts all of it — base, source, and the direction and size of the lean — because it is the premise the whole game rests on, and a premise that is merely drawn is not a premise.
+
+![The first frame: the aircraft is in shot beside the words about it, and the bar reads the height the card promises](tests/golden/opening.png)
+
+## Controls
+
+| Control | What it does |
+| --- | --- |
+| `←` `→` | Roll. Bank to turn; a steep turn is how you stay inside a narrow column. |
+| `↑` `↓` | Elevator, which selects a **speed** rather than a direction: back stick for 78 km/h, forward for 180. The height each speed costs is the game. |
+| **Drag anywhere** | On a phone or tablet: press and drag. Left and right rolls, up and back pitches. |
+| The bar along the top | Height over the ground, speed the wing feels, the variometer, and the day. |
+| The panel on the right | Which way to turn for the next turnpoint, how far it is, and whether the height you have will reach it. |
+
+Fly at about 100 km/h between the clouds and slow to 80 when the variometer goes amber. The faster you fly, the less time you spend in sink — and the more height it costs per metre of ground.
+
+## What is simulated, and what the numbers come from
+
+- **Convection.** The ground is heated by a sun at a fixed afternoon angle, warm air comes off it in parcels, and the parcels rise, cool at the dry adiabatic lapse rate, widen, and slow as they entrain the air around them. Where a parcel reaches the condensation level it becomes a cloud, and it stays attached to that column: when the column dies the cloud drifts away and thins.
+- **Wind shear.** The wind at cloudbase is not the wind at the ground, which is why the cloud and the lift separate — the effect above.
+- **Ridge lift.** The rising of the ground dotted into the wind. Climb the windward flank and the air is with you; cross the crest and it is against you. The panel on the right points at the turnpoint; the sky tells you where the air is moving.
+- **A glide polar.** `sink(v, n)` is a real curve with a minimum: 78 km/h sinks more slowly than 103, and much more per metre travelled. Best glide and the MacCready cruise speed come out of that curve rather than being typed in, and `tests/flight.test.mjs` pins both the shape of the curve and the speeds the onboarding card quotes to the model that flies.
+- **The glide computer.** The right-hand panel's second line is the height the leg costs, at the speed the MacCready solution says to fly, over the height you have. Positive height in hand says `to spare` in cream; a debt says `short by` in salmon, and the only answer to a debt is lift.
+
+Three tasks of increasing ambition — a ridge out and back, a valley crossing, a long triangle — each on a fresh sky, and the score is the distance you completed and the time it took. Land out and the day is over; that is what happens in the sport too.
+
+## What to look for
+
+1. **Line up the cloud bases.** Pan across the sky and you will find every flat base at the same height. That is not a texture being repeated; it is one condensation level, and it is the number your height-to-fly decision turns on.
+2. **Find lift where there is no cloud.** Follow the ridge on the side the wind is coming from and the variometer holds above zero in clear air: that is the ground pushing the air up, and it has nothing to do with condensation. Cross the crest and the same instrument goes blue. `tests/sky.test.mjs` asserts both signs.
+3. **Watch the right-hand panel change sign.** Fly toward the second turnpoint with the stick centred and the number falls. Find a column, circle in it, and watch it climb back — then leave at the speed the panel's own arithmetic says is worth it.
+
+![A steep turn: the horizon tilts, the whole wing stays in shot, and the ground is a working landscape rather than a painted one](tests/golden/turn.png)
+
+## Honest limits
+
+- **The terrain is procedural, not surveyed.** The valley, the ridge, the river and the field boundaries are generated from a seed. The patchwork has parish-scale size variation, bent boundaries, hedgerows that cast, and fields with a second crop through part of themselves, because a painted square is what a landscape of ten thousand separate decisions never looks like — but it is not a map of anywhere.
+- **The aircraft is a point with a polar.** Pitch and bank are simulated with rates and load factor so that a turn costs what a turn costs, but there is no wing flex, no slipstream, no ground effect and no inertia in the controls beyond the rates that are modelled.
+- **The convection is a column model.** Thermals are discrete parcels with an explicit entrainment rate, not a turbulence field. Real air between thermals is messier than this, and the variometer is smoother for it.
+- **One wind, one sun, no forecast.** The day is fixed when it is generated. There is no front moving through, no overdevelopment to grey sky, and no evening collapse of the thermal cycle.
+- **Landing is a verdict, not a circuit.** You put it down where the model decides you have arrived; there is no approach, no short field to judge, and no wire to grapple.
+- **Nothing is stored.** No accounts, no personal bests, no leaderboard. Reload and the day is new.
+
+## Build, run, test
+
+Everything is pinned by `flake.lock`. Open `index.html` in any browser to play it — it is the built file, committed so that a preview pane or a Pages URL needs no toolchain at all.
+
+```sh
+# all commands run inside the pinned toolchain
+nix develop
+
+node tools/build.mjs              # src/ -> index.html (71-74 KB, no network, no bundler daemons)
+bash tools/check.sh               # index.html is the current build of src/, plus behaviour tests
+bash tools/check.sh --browser     # ...and the six golden frames, painted and compared
+```
+
+`check.sh` is the whole acceptance pass, and the same file runs on CI, so "green here" and "green there" cannot come to mean different things. It has no skip paths: a missing `node`, a missing Playwright, an empty `tests/golden/` or a stale `index.html` are all red, because a check that silently ran nothing is how a green badge comes to mean nothing.
+
+Two tools are worth knowing about:
+
+- `node tools/framefit.mjs` projects the aircraft's own wingtips through the renderer's own matrices for seven viewport shapes, and prints where they land in the picture. The camera rig is solved from the shape of the viewport rather than chosen, which is what keeps the aircraft on a phone held upright.
+- `UPDATE_GOLDEN=1 node tools/capture.mjs` re-records the six frames. Look at every new or changed baseline before accepting it: a golden that recorded a regression has only made it official.
