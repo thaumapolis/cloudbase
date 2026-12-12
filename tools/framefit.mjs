@@ -50,8 +50,12 @@ export function frameFit(aspect, bankDeg = 0) {
   const centre = project(0, 0);
   const left = project(SPAN / 2, 0);
   const right = project(-SPAN / 2, 0);
-  return { rig: f, centre, left, right, span: Math.abs(left.x - right.x),
-    reach: Math.max(Math.abs(left.x), Math.abs(right.x)) };
+  // `span` is what the wing costs across the *width* of the picture, so the two axes have to be
+  // put on one scale: a normalised dy is a fraction of the height, and the height is width/aspect.
+  // A banked wing stands up in the frame, where measuring only dx would report it as vanished.
+  const span = Math.hypot(left.x - right.x, (left.y - right.y) / aspect) / 2;
+  const tip = (q) => Math.max(Math.abs(q.x), Math.abs(q.y));
+  return { rig: f, centre, left, right, span, reach: Math.max(tip(left), tip(right)) };
 }
 
 /** Kept local so the tool measures what `src/cam.js` says rather than importing its helper by
@@ -91,7 +95,7 @@ if (process.argv[1].endsWith('framefit.mjs')) {
         + `${r.rig.back.toFixed(1).padStart(5)} ${r.rig.side.toFixed(1).padStart(6)} `
         + `${r.rig.ahead.toFixed(1).padStart(6)}  `
         + `${n(r.centre.x)}${n(r.centre.y)}  ${n(r.left.x)}${n(r.right.x)}  `
-        + `${r.span.toFixed(3).padStart(5)} ${r.reach.toFixed(3).padStart(6)}`);
+        + `span ${r.span.toFixed(3)} reach ${r.reach.toFixed(3)}`);
     }
   }
 }
