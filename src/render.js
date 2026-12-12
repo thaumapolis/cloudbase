@@ -115,8 +115,16 @@ float hAt(vec2 xz) {
 void main() {
   vec2 xz = uOrigin + aCell * uCell;
   float y = hAt(xz);
-  // Shading at the mesh's own scale: the coarse far rings read soft, the fine near ring crisp.
-  float e = uCell;
+  // How far apart to tap the heightmap for the normal, and it cannot simply be the ring's own
+  // cell. Two neighbouring rings then disagree about the same patch of ground along the line where
+  // they meet, and on rolling farmland that disagreement is a pale band tracing the square ring
+  // boundary across the middle distance -- two of them were in every picture this project ever
+  // took, at the 1.6 km and 3.2 km boundaries. What scale a normal needs is a property of the eye,
+  // not of the mesh, so take the larger of the cell and a sixteenth of the distance to the eye: at
+  // a boundary between cell c and cell 2c, which sits at 32c, that lands on 2c for both sides --
+  // the coarser ring's own cell -- so the two halves of the line finally compute the same normal,
+  // and the far rings still cannot shade detail their vertices have nowhere to put.
+  float e = max(uCell, length(vec3(xz.x, y, xz.y) - uCam) / 16.0);
   float hl = hAt(xz - vec2(e, 0.0));
   float hr = hAt(xz + vec2(e, 0.0));
   float hd = hAt(xz - vec2(0.0, e));
@@ -184,24 +192,39 @@ void main() {
   // droveways over four centuries and never redrawn to a survey, so they bend; an unwarped grid
   // is precisely what reads as graph paper from nine hundred metres.
   float ca = 0.932, sa = 0.362;
-  vec2 W = P + (vec2(vnoise(P * 0.00040 + 3.7), vnoise(P * 0.00040 + 19.1)) - 0.5) * 1500.0;
+  // Two wavelengths of warp, and the short one is the one that matters. A smooth map is locally
+  // affine, and a lattice taken through a locally affine map is still a lattice: with only the
+  // valley-scale bend, the patchwork under the camera came out as graph paper however far the
+  // parishes drifted. Boundaries wiggle on a scale of a few hundred metres -- a drain, a track,
+  // the stream that was there first -- so that is the scale they have to bend at.
+  vec2 W = P + (vec2(vnoise(P * 0.00040 + 3.7), vnoise(P * 0.00040 + 19.1)) - 0.5) * 1500.0
+             + (vec2(vnoise(P * 0.00210 + 5.3), vnoise(P * 0.00210 + 27.9)) - 0.5) * 190.0;
   vec2 R = vec2(W.x * ca + W.y * sa, -W.x * sa + W.y * ca);
-  vec2 cell = floor(R / 245.0);
+  vec2 parishCell = floor(R / 1900.0);
+  float parish = hash(parishCell);
+  // How big a field is belongs to the parish, not to the map. Medieval strips of a hundred and
+  // eighty metres and post-war consolidation of three hundred and thirty sit side by side in the
+  // same view, and one number for the whole landscape is a second reason it tiles.
+  float fscale = mix(170.0, 330.0, hash(parishCell + 12.9));
+  vec2 cell = floor(R / fscale);
   vec3 col = crop(hash(cell));
-  float parish = hash(floor(R / 1900.0));
   // Every field in the parish is a bit the same colour, which is what a landscape of ten
   // thousand small decisions by ten thousand tenants actually looks like.
-  col = mix(col, crop(hash(floor(R / 1900.0))), 0.5);
+  col = mix(col, crop(hash(floor(R / 1900.0))), 0.62);
   col = mix(col, vec3(0.255, 0.315, 0.200), step(0.78, parish) * 0.6);
   col = mix(col, vec3(0.500, 0.465, 0.355), step(parish, 0.10) * 0.5);
-  // Soil, dryness and the wet corner at the bottom of each field, on a scale of eighty metres.
+  // Soil, dryness and the wet corner at the bottom of each field, on a scale of eighty metres, and
+  // a hundred and sixty metres of it on top: a field is never one colour, and it is the flat square
+  // that reads as a quilt -- muting the palette between neighbours cannot fix a shape with nothing
+  // inside it.
   col *= 0.92 + 0.16 * vnoise(P * 0.0125);
+  col *= 0.94 + 0.13 * vnoise(P * 0.0042 + 11.7);
 
   // Hedgerows.  A third of them have been pulled down to make one big field, and the rest are
   // between three and nine metres wide -- an enclosure history rather than a tiling, so no two
   // kilometres of it repeat.  Dark green rather than black, because a black lattice at this
   // height is a chessboard.
-  vec2 f = fract(R / 245.0);
+  vec2 f = fract(R / fscale);
   float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
   float halfw = mix(0.012, 0.032, hash(cell + 3.1));
   float ink = (1.0 - smoothstep(halfw * 0.6, halfw * 1.7 + fwidth(edge), edge))
@@ -215,7 +238,7 @@ void main() {
   // and gone before they can beat against the pixel grid.
   float rdirA = hash(cell + 1.7) * 3.14159;
   vec2 rdir = vec2(cos(rdirA), sin(rdirA));
-  col *= 1.0 - 0.045 * (1.0 - smoothstep(0.5, 2.2, px))
+  col *= 1.0 - 0.05 * (1.0 - smoothstep(1.0, 6.0, px))
              * (0.5 + 0.5 * sin(dot(R, rdir) * 0.5061));
 
   // Past a few hundred metres of ground per pixel a field is smaller than a pixel.  What reaches
@@ -267,8 +290,8 @@ void main() {
   // that you are over the place rather than merely pointing at it. Below a pixel and a half of
   // ground it would only flicker, so it lets go of the eye on the same ramp the hedgerows do.
   float dm = length(P - uMark.xy);
-  float markInk = uMark.z * (1.0 - smoothstep(3.0, 9.0, px));
-  col = mix(col, vec3(0.80, 0.77, 0.65), markInk * (1.0 - smoothstep(16.0, 34.0, abs(dm - 230.0))) * 0.85);
+  float markInk = uMark.z * (1.0 - smoothstep(4.0, 13.0, px));
+  col = mix(col, vec3(0.82, 0.79, 0.66), markInk * (1.0 - smoothstep(20.0, 44.0, abs(dm - 230.0))) * 0.9);
   col = mix(col, vec3(0.84, 0.80, 0.68), markInk * (1.0 - smoothstep(0.0, 26.0, dm)) * 0.8);
 
   // Light: a warm low sun, cool sky from above, and the ground's own bounce.
@@ -434,6 +457,7 @@ uniform vec3 uTints[6];
 uniform vec3 uFogGround;
 uniform float uFog;
 uniform float uAlpha;
+uniform float uUnlit;
 out vec4 frag;
 void main() {
   vec3 col = uTints[int(vTint + 0.5)];
@@ -441,11 +465,17 @@ void main() {
   float lam = max(dot(n, uSun), 0.0);
   vec3 lit = col * (0.42 + 0.66 * lam * vec3(1.04, 0.98, 0.9));
   lit += vec3(0.06, 0.09, 0.13) * (0.5 + 0.5 * n.y);
+  // Sun-shading a sixteen-sided translucent tube gives sixteen vertical bars of alternating
+  // brightness, which at two kilometres is a bundle of orange columns rather than a mark. What a
+  // beacon is made of is light, so the marker asks to skip the lighting and keep only the fog.
+  lit = mix(lit, col, uUnlit);
   lit = mix(lit, uFogGround, clamp(uFog, 0.0, 1.0));
-  // A light taper with height: the base is where the place is, and the top still has to survive
-  // against clean sky at the horizon, where a beacon that faded out before its crown is simply a
-  // smudge on the ground line.
-  frag = vec4(lit, uAlpha * (1.0 - 0.55 * vUp * vUp));
+  // A light taper with height -- the crown still has to survive against clean sky at the horizon,
+  // where a beacon that faded out before the top is a smudge on the ground line -- and a flare at
+  // the foot, because a marker you are steering to has to say where it lands. Seen from low over
+  // the ground the column is edge-on and the ring painted under it is three pixels high: the flare
+  // is the part of the answer that survives that.
+  frag = vec4(lit, min(uAlpha * (1.0 - 0.55 * vUp * vUp) + uAlpha * 1.6 * exp(-vUp * 26.0), 1.0));
 }`;
 
 function compile(gl, type, src) {
@@ -712,7 +742,7 @@ export function createRenderer(canvas, heightmap) {
   const cloud = program(gl, VS_CLOUD, FS_CLOUD,
     ['uVP', 'uRight', 'uUp', 'uCam', 'uFogFar', 'uSunTint', 'uShade', 'uFogGround']);
   const mesh = program(gl, VS_MESH, FS_MESH,
-    ['uVP', 'uModel', 'uFadeH', 'uSun', 'uTints', 'uFogGround', 'uFog', 'uAlpha']);
+    ['uVP', 'uModel', 'uFadeH', 'uUnlit', 'uSun', 'uTints', 'uFogGround', 'uFog', 'uAlpha']);
 
   // --- buffers
   const quadBuf = gl.createBuffer();
@@ -789,7 +819,7 @@ export function createRenderer(canvas, heightmap) {
   // A pencil, not a pillar. A 300 m cylinder 950 m tall is a slab the size of a village when you
   // come into it, and a grey smear against the horizon when you do not; 140 m across and 620 m
   // up stays a line, which is all a turnpoint marker has ever needed to be.
-  const marker = makeMeshMesh(markerMesh(70, 620));
+  const marker = makeMeshMesh(markerMesh(45, 520));
 
   const vp = new Float32Array(16);
   const view = new Float32Array(16);
@@ -936,11 +966,22 @@ export function createRenderer(canvas, heightmap) {
     gl.bindBuffer(gl.ARRAY_BUFFER, cellBuf);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    // One snapped centre for every ring, at the finest lattice. Snapping each ring to its own
+    // cell -- which is what a clipmap does, and what this did -- puts the centre of the coarse
+    // square up to half a coarse cell plus half a fine cell away from the centre of the fine one,
+    // so the hole cut in the coarse ring and the outer edge of the fine ring are not the same
+    // square. Between them is a strip of nothing, up to one and a half fine cells wide, tracing the
+    // boundary at 1.6 km, 3.2 km and 6.4 km: two pale straight bands across every landscape this
+    // project ever drew, with the sky showing through the ground. Every cell here is a multiple of
+    // the finest, so one shared snap keeps all six lattices aligned and all six holes coincident.
+    const snap = RINGS[0].cell;
+    const sx = Math.round(eye[0] / snap) * snap;
+    const sz = Math.round(eye[2] / snap) * snap;
     for (let i = RINGS.length - 1; i >= 0; i -= 1) {
       const ring = RINGS[i];
       const half = (GRID / 2) * ring.cell;
-      const ox = Math.round(eye[0] / ring.cell) * ring.cell - half;
-      const oz = Math.round(eye[2] / ring.cell) * ring.cell - half;
+      const ox = sx - half;
+      const oz = sz - half;
       gl.uniform2f(terrain.u.uOrigin, ox, oz);
       gl.uniform1f(terrain.u.uCell, ring.cell);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, i === 0 ? fullIbo : annulusIbo[i - 1]);
@@ -955,8 +996,9 @@ export function createRenderer(canvas, heightmap) {
       gl.uniformMatrix4fv(mesh.u.uVP, false, vp);
       gl.uniform3fv(mesh.u.uSun, v.sun);
       gl.uniform3f(mesh.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
-      gl.uniform1f(mesh.u.uAlpha, 0.3);
-      gl.uniform1f(mesh.u.uFadeH, 620);
+      gl.uniform1f(mesh.u.uAlpha, 0.18);
+      gl.uniform1f(mesh.u.uFadeH, 520);
+      gl.uniform1f(mesh.u.uUnlit, 1);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
@@ -1049,6 +1091,7 @@ export function createRenderer(canvas, heightmap) {
     const dship = Math.hypot(g.x - eye[0], g.y - eye[1], g.z - eye[2]);
     gl.uniform1f(mesh.u.uFog, clamp(1 - Math.exp(-Math.pow(dship / 9500, 1.7)), 0, 1));
     gl.uniform1f(mesh.u.uFadeH, 1e5);
+    gl.uniform1f(mesh.u.uUnlit, 0);
     gl.uniform1f(mesh.u.uAlpha, 1);
     gl.uniform3fv(mesh.u.uTints, new Float32Array([
       0.93, 0.93, 0.95, 0.16, 0.17, 0.2, 0.78, 0.30, 0.16, 0, 0, 0, 0, 0, 0, 0, 0, 0,
