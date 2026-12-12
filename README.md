@@ -1,6 +1,7 @@
 # Cloudbase
 
 <!-- Front page image: tests/golden/cruise.png -->
+<!-- Requires: webgl2 -->
 
 A cross-country sailplane task over a valley whose weather is simulated rather than painted: every cloud in the sky is the visible top of a column of rising air, and the game is spending 900 metres of height to get from one column to the next and home again.
 
@@ -58,6 +59,7 @@ Three tasks of increasing ambition — a ridge out and back, a valley crossing, 
 - **One wind, one sun, no forecast.** The day is fixed when it is generated. There is no front moving through, no overdevelopment to grey sky, and no evening collapse of the thermal cycle.
 - **Landing is a verdict, not a circuit.** You put it down where the model decides you have arrived; there is no approach, no short field to judge, and no wire to grapple.
 - **Nothing is stored.** No accounts, no personal bests, no leaderboard. Reload and the day is new.
+- **It needs WebGL2.** Everything else — the convection, the polar, the MacCready solution — is plain JavaScript, but the terrain, the sky and the aircraft are drawn in a WebGL2 shader pipeline. A browser without it says so in as many words, on the first screen, rather than showing a black rectangle: *"This browser cannot draw it. WebGL2 is not available in this browser."*
 
 ## Build, run, test
 
