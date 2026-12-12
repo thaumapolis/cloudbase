@@ -177,6 +177,19 @@ vec3 crop(float h) {
   if (h < 0.84) return vec3(0.400, 0.455, 0.240);
   return vec3(0.555, 0.520, 0.390);
 }
+// How much of this point is hedge: three to nine metres of dark green along a field boundary,
+// and nothing at all where the boundary was pulled down to make one big field.  The removal
+// belongs to the line rather than to whoever asks about it, so a hedge that is not there cannot
+// cast a shadow either.
+float hedgeCoverage(vec2 q, float fscale) {
+  vec2 cell = floor(q / fscale);
+  vec2 f = fract(q / fscale);
+  float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+  float halfw = mix(0.012, 0.032, hash(cell + 3.1));
+  return (1.0 - smoothstep(halfw * 0.6, halfw * 1.7 + fwidth(edge), edge))
+       * step(0.17, hash(cell.yx + 7.3));
+}
+
 void main() {
   vec2 P = vWorld.xz;
   float slope = 1.0 - vNormal.y;
@@ -207,6 +220,10 @@ void main() {
   // same view, and one number for the whole landscape is a second reason it tiles.
   float fscale = mix(170.0, 330.0, hash(parishCell + 12.9));
   vec2 cell = floor(R / fscale);
+  // Where inside its own boundary a field is, in units of that field: the edge distance is what
+  // the hedgerow, the headland and the shadow are all measured from.
+  vec2 f = fract(R / fscale);
+  float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
   vec3 col = crop(hash(cell));
   // Every field in the parish is a bit the same colour, which is what a landscape of ten
   // thousand small decisions by ten thousand tenants actually looks like.
@@ -219,20 +236,36 @@ void main() {
   // inside it.
   col *= 0.92 + 0.16 * vnoise(P * 0.0125);
   col *= 0.94 + 0.13 * vnoise(P * 0.0042 + 11.7);
+  // What is growing is not uniform across a field. A crop goes in in loads, the mix changes
+  // between years, and the corner that drains badly stays a darker green right into autumn. From
+  // nine hundred metres this is the difference between a field and a painted square, and a
+  // painted square is the one thing a landscape of ten thousand separate decisions never looks
+  // like. A quarter of the fields are shown being a different crop from themselves.
+  col = mix(col, crop(hash(cell + 5.9)),
+    smoothstep(0.46, 0.78, vnoise(f * 2.6 + cell * 1.7)) * 0.5);
+  // The headland: the strip at the edge the tractor turns on, cut to stubble and always a shade
+  // paler and drier than the middle of the field. It is also what makes a boundary read as two
+  // fields meeting rather than as one field with a line drawn on it.
+  col = mix(col, crop(hash(cell + 9.4)), (1.0 - smoothstep(0.015, 0.062, edge)) * 0.42);
 
   // Hedgerows.  A third of them have been pulled down to make one big field, and the rest are
   // between three and nine metres wide -- an enclosure history rather than a tiling, so no two
   // kilometres of it repeat.  Dark green rather than black, because a black lattice at this
   // height is a chessboard.
-  vec2 f = fract(R / fscale);
-  float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
-  float halfw = mix(0.012, 0.032, hash(cell + 3.1));
-  float ink = (1.0 - smoothstep(halfw * 0.6, halfw * 1.7 + fwidth(edge), edge))
-            * step(0.17, hash(cell.yx + 7.3));
+  float ink = hedgeCoverage(R, fscale);
   // Below about a pixel and a half of ground a hedge is no longer a hedge, it is a grey wash,
   // and letting it alias is what turned the middle distance into a screen door.
-  ink *= 1.0 - smoothstep(3.0, 9.0, px);
-  col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.62);
+  float near = 1.0 - smoothstep(3.0, 9.0, px);
+  ink *= near;
+  col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.55);
+  // A hedge is four metres up, and the sun is thirty-four degrees above the horizon, so it lays a
+  // six metre shadow on the side away from the light. That is what turns a drawn outline into
+  // something standing on the ground, and it is deliberately one-sided: the same dark band on both
+  // sides would put the chessboard back and say nothing about where the sun is.
+  vec2 castWorld = uSun.xz * (4.0 / max(uSun.y, 0.2));
+  float castInk = hedgeCoverage(R + vec2(castWorld.x * ca + castWorld.y * sa,
+    -castWorld.x * sa + castWorld.y * ca), fscale) * near;
+  col *= 1.0 - 0.24 * castInk * (1.0 - ink);
 
   // The cultivation itself: rows twelve metres apart, running whichever way the driver started,
   // and gone before they can beat against the pixel grid.
