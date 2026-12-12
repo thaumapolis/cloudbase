@@ -458,6 +458,13 @@ window.cloudbase = {
   freeze() { world.frozen = true; },
   resume() { world.frozen = false; },
   step(seconds, render = true) {
+    // A pose is a number of seconds, and this refuses anything else. `step(undefined)` used to be
+    // accepted: no physics ran, and `camStep` multiplied the camera's smoothing factor by
+    // undefined -- NaN in the eye, a canvas with nothing on it, and a screenshot that looked like
+    // a dark sky rather than like a test that had asked for nothing.
+    if (!Number.isFinite(seconds)) {
+      throw new TypeError(`step() needs a number of seconds, got ${String(seconds)}`);
+    }
     let left = seconds;
     while (left > 1e-9) {
       const d = Math.min(SIM_DT, left);
@@ -497,6 +504,25 @@ window.cloudbase = {
     }
     return { clouds: world.sky.clouds.length, parcels: world.sky.parcels.length, inFrame: seen.length,
       sample: seen.slice(0, 6) };
+  },
+  /**
+   * Where the aircraft itself landed on the screen, in device coordinates.
+   *
+   * `tools/framefit.mjs` proves the rig fits on a given viewport; this proves the camera that is
+   * actually flying does, lag and roll included. A screenshot of a subject that is off the edge is
+   * a wasted picture, and every number in the readout can be correct while that happens.
+   */
+  shipFrame() {
+    renderFrame();
+    const g = world.glider;
+    // The mesh is built with +z over the right wing, and the frame's left is [sin, 0, -cos].
+    const lx = Math.sin(g.heading) * 7.5;
+    const lz = -Math.cos(g.heading) * 7.5;
+    const at = (dx, dz) => {
+      const n = renderer.project(g.x + dx, g.alt, g.z + dz);
+      return { x: Number(n.x.toFixed(3)), y: Number(n.y.toFixed(3)) };
+    };
+    return { centre: at(0, 0), left: at(lx, lz), right: at(-lx, -lz) };
   },
   /** What the renderer says it drew, after painting one more frame. */
   info() {

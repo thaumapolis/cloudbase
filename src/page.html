@@ -159,6 +159,12 @@
     .card p { font-size: 14px; }
     #task b { font-size: 17px; }
   }
+  /* The first picture a person sees of a flying game should contain the aircraft. Centred, the
+     card covered the chase view exactly where the framing puts the ship, so on a wide screen the
+     card takes the left of the frame and the glider stays in shot beside the words about it. */
+  @media (min-width: 1024px) {
+    #cards { justify-content: flex-start; padding-left: max(48px, 5vw); }
+  }
   @media (pointer: coarse) {
     [data-row="drag"] { order: -1; }
   }
