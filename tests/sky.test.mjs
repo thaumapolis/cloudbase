@@ -3,10 +3,16 @@
  * so it is asserted rather than drawn.
  *
  * Measured on the same seed the game plays (`20261211`) and stepped at the model's own rate: every
- * base sits at the one condensation level, every cloud has a source under it, and the cloud leans
- * downwind of where its air left the ground by about two kilometres, which is the sentence the
- * opening card teaches. Ridge lift is the terrain gradient dotted into the wind, so the windward
- * flank climbs and the lee sinks with everything else.
+ * base sits at the one condensation level, every cloud that is still being fed has a column under
+ * it and leans downwind of where its air left the ground by about two kilometres, which is the
+ * sentence the opening card teaches. Ridge lift is the terrain gradient dotted into the wind, so the
+ * windward flank climbs and the lee sinks with everything else.
+ *
+ * The day is stepped for fifteen minutes rather than five because the other half of the premise is a
+ * thing that happens *later*: a cloud whose patch stops letting go is not over that patch for long.
+ * It sinks toward the condensation level, hangs there pale, and drives away downwind while the next
+ * pulse from the same ground starts a fresh one. That queue is a cumulus street, and it is the only
+ * reason a pilot expects the lift at the near end of a line of cloud -- so it gets asserted too.
  */
 import assert from 'node:assert/strict';
 import { generateHeightmap, heightAt } from '../src/terrain.js';
@@ -17,10 +23,12 @@ const DAY_SEED = 20261211;
 const height = generateHeightmap(DAY_SEED);
 const sky = new Sky(DAY_SEED, height, SUN);
 sky.mature();
-for (let i = 0; i < 300 * 60; i += 1) sky.step(1 / 60);
+for (let i = 0; i < 900 * 60; i += 1) sky.step(1 / 60);
 
-assert.ok(sky.clouds.length >= 6, `${sky.clouds.length} clouds after five minutes: the sky is empty`);
-for (const c of sky.clouds) {
+const fed = sky.clouds.filter((c) => c.feed > 0);
+const fading = sky.clouds.filter((c) => c.feed === 0);
+assert.ok(fed.length >= 6, `${fed.length} clouds are being fed after fifteen minutes: the sky is empty`);
+for (const c of fed) {
   assert.equal(Math.round(c.base), LCL,
     `a cloud base at ${c.base.toFixed(0)} m while the condensation level is ${LCL}`);
   const source = sky.sources.find((s) => s.seed === c.seed);
@@ -29,10 +37,22 @@ for (const c of sky.clouds) {
   const gap = Math.hypot(c.x - axis.x, c.z - axis.z);
   assert.ok(gap < 400,
     `the cloud is ${gap.toFixed(0)} m from the top of its own sheared column`);
+  // A cumulus, not a lens.  This is the ratio that was wrong for a whole version of the renderer:
+  // width came from the climb rate and height from the column, and they had no reason to agree, so
+  // the sky filled with two kilometre sheets 200 m thick that no pilot would look at twice.
+  const depth = c.top - c.base;
+  const aspect = (2 * c.r) / Math.max(depth, 1);
+  assert.ok(aspect < 3.0,
+    `a fed cloud ${depth.toFixed(0)} m deep and ${(2 * c.r).toFixed(0)} m across is a lens (${aspect.toFixed(1)}), not a cumulus`);
 }
 
+// And the day is actually giving something: a sky of shallow puffs would satisfy every assertion
+// above and still be a sky nobody would fly a cross-country task in.
+const deep = fed.filter((c) => c.top - c.base > 400);
+assert.ok(deep.length >= 3, `only ${deep.length} clouds are over 400 m deep after fifteen minutes`);
+
 const wind = sky.wind(LCL);
-const drift = sky.clouds.map((c) => {
+const drift = fed.map((c) => {
   const source = sky.sources.find((s) => s.seed === c.seed);
   const dx = c.x - source.x;
   const dz = c.z - source.z;
@@ -42,6 +62,21 @@ for (const g of drift) {
   assert.ok(g.downwind > 0, 'a cloud is on the wrong side of the lift that built it');
   assert.ok(g.d > 1200 && g.d < 2800,
     `the cloud leans ${g.d.toFixed(0)} m downwind of its source; the card says nearly two kilometres`);
+}
+
+// A cloud is one pulse's, so a sky that never loses one is not this sky: the patch stops, the
+// cloud blows downwind and thins, and the next pulse starts its own. The fading ones have to be
+// visibly lesser than anything still being fed -- that difference, not the mere presence of a
+// cloud, is what tells a pilot not to commit twenty minutes of height to it.
+assert.ok(fading.length > 0, 'fifteen minutes in, nothing has ever been cut off: the sky never changes');
+// Not a brightness ranking -- a cloud cut off a second ago is still bright, and it should be, or
+// the sky would flicker.  What has to be true is the direction: every cloud its patch has let go is
+// on its way out, so a pilot watching it is watching something that will not be there in a minute.
+const before = new Map(fading.map((c) => [c, c.opacity]));
+for (let i = 0; i < 60; i += 1) sky.step(1 / 60);
+for (const [c, was] of before) {
+  assert.ok(c.opacity < was,
+    `a cloud its patch has let go is getting brighter (${was.toFixed(2)} to ${c.opacity.toFixed(2)})`);
 }
 
 // There has to be both up and down, or the game is a slideshow of one number.

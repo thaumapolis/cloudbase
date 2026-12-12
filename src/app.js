@@ -386,6 +386,9 @@ function renderFrame() {
   }
   renderer.draw({
     cam: view,
+    // The day's own clock, not the wall clock: a cumulus's surface boils, and a screenshot has to
+    // be a picture of one state rather than of however long the machine took to paint it.
+    time: world.time,
     sun: SUN,
     sky: world.sky,
     glider: { x: g.x, y: g.alt, z: g.z, heading: g.heading, gamma: g.gamma, bank: g.bank },

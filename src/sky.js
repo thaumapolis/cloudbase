@@ -16,8 +16,14 @@
  *     and not a constant: it falls out of the wind profile divided by the source's own climb
  *     rate, so a weak thermal is displaced further than a strong one from the same patch;
  *   - a source lets go for a few minutes and then stops. When it does, the column detaches at the
- *     ground and the whole lump of rising air drifts away and dies, which is the only honest
- *     reason a cloud can have for evaporating in front of you;
+ *     ground and the lump of rising air drifts away and dies -- and so does the cloud that lump was
+ *     holding up, on its own now, drifting and thinning while the next pulse from the same ground
+ *     starts a fresh one. That queue is a cumulus street, and it is why a pilot looks for lift at
+ *     the near end of a line of cloud rather than under any of it;
+ *   - above the condensation level the rising air is no longer cooling dry: condensation returns
+ *     heat, so the cloud keeps climbing toward the inversion after the momentum a glider can spend
+ *     has gone. That is why cumulus are deep rather than lenses, and why a tall cloud is the
+ *     promise of a deep one rather than a guarantee of lift all the way up;
  *   - ridge lift falls out of the terrain gradient dotted into the wind, so a hill the wind
  *     touches makes lift and the lee of it does not, with no rule written anywhere about hills;
  *   - the sources are placed by how hard the afternoon sun is hitting the ground, so a south
@@ -26,7 +32,7 @@
  * None of that is a tuning knob: it is the same four ingredients -- sun-warmed ground, buoyant
  * rise, entrainment, condensation -- that a pilot reads the sky with.
  */
-import { clamp, hypot2, rng } from './util.js';
+import { clamp, hypot2, lerp, rng } from './util.js';
 import { heightAt, insolation, MAP_SIZE } from './terrain.js';
 
 // Condensation level: the height a rising packet of this afternoon's air reaches while still
@@ -60,6 +66,19 @@ export function windAt(y) {
 const BUBBLE_RISE = 0.86;   // a packet climbs at a little under its own peak vertical speed
 const ENTRAIN = 0.20;       // metres of radius gained per metre of climb
 const DILUTE = 0.00028;     // per metre of climb: buoyancy spent dragging neighbours along
+/**
+ * How much faster a packet climbs once it is above the condensation level.
+ *
+ * Below it, a rising packet cools dry-adiabatically and spends its buoyancy dragging neighbouring
+ * air along, which is what `DILUTE` is.  Above it, condensation returns heat at roughly the moist
+ * adiabatic rate, so the packet is warmer than its surroundings again and climbs on.  This factor
+ * is the whole reason a cumulus is deep rather than a 200 m lens sitting on the damp layer: on the
+ * dry profile alone, the last kilometre up to the inversion would take a thermal a quarter of an
+ * hour, which is longer than a source keeps letting go, and no cloud in this sky would ever stand
+ * up.  It is also why the lift under a tall cloud reaches most of the way to its base -- which is
+ * true, and is what a pilot climbing toward cloudbase is betting on.
+ */
+const MOIST_GAIN = 2.6;
 
 /**
  * Where the wind has carried air by the time it reaches a height, as an integral over *height*.
@@ -135,8 +154,13 @@ class Source {
     /** Lift at the ground, in m/s, before entrainment has spent any of it. */
     this.w0 = 1.15 + 2.9 * q;
     this.r0 = 300 + 220 * q;
-    this.period = 620 + r() * 420;
-    this.onFrac = 0.50 + r() * 0.28;
+    // A hot patch talks nearly all afternoon, with pauses: it lets go every few minutes rather
+    // than working for ten and then going cold for five, and the difference matters because the
+    // column has to climb from the ground each time it restarts.  At the old 50-78% most sources
+    // spent their whole on-phase getting up to the condensation level and never made it, which left
+    // a blue sky with four clouds in it on a day the README calls good.
+    this.period = 520 + r() * 360;
+    this.onFrac = 0.68 + r() * 0.26;
     this.offset = r() * this.period;
     /** Top of the connected column. Nothing above it is rising, which is what truncates lift. */
     this.top = y;
@@ -226,8 +250,11 @@ export class Sky {
     this.clouds = [];
     this.time = 0;
     const r = rng(seed);
-    // Sources: sample the map on a grid, keep the patches the sun hits hardest. 46 of them
-    // over 80 km is about one every 12 km of line, which is a Tuesday in England.
+    // Sources: sample the map on a grid, keep the patches the sun hits hardest.  Roughly one every
+    // 3 km of line.  That is what a Tuesday in England is: a pilot expects to find lift again a
+    // couple of kilometres after the last one, and the version before this (46 sources, 2.6 km
+    // apart, best-ground-first) put the airfield in a six kilometre gap, which meant the first
+    // thing a new player saw was an empty sky and nothing in it to fly to.
     const cands = [];
     const n = new Float64Array(3);
     for (let j = 0; j < 90; j += 1) {
@@ -244,12 +271,12 @@ export class Sky {
     }
     cands.sort((a, b) => b.q - a.q);
     this.sources = [];
-    for (let i = 0; i < cands.length && this.sources.length < 46; i += 1) {
+    for (let i = 0; i < cands.length && this.sources.length < 64; i += 1) {
       const c = cands[i];
       // Keep them apart: a thermal street, not a hedge of cores.
       let far = true;
       for (const s of this.sources) {
-        if (hypot2(c.x - s.x, c.z - s.z) < 2600) { far = false; break; }
+        if (hypot2(c.x - s.x, c.z - s.z) < 2000) { far = false; break; }
       }
       if (!far) continue;
       this.sources.push(new Source(c.x, c.z, c.y, clamp(c.q, 0.3, 1), Math.floor(r() * 1e6), r));
@@ -271,7 +298,7 @@ export class Sky {
     const r = rng(this.seed + 991);
     for (const s of this.sources) {
       const draw = r();
-      s.active = draw < 0.72;
+      s.active = draw < s.onFrac;
       if (s.active) {
         const ceiling = Math.min(INVERSION - 60, s.y + 300 + 1200 * (0.35 + 0.65 * s.q));
         s.top = draw < 0.62 ? LCL + 60 + r() * Math.max(ceiling - LCL - 60, 120)
@@ -294,34 +321,50 @@ export class Sky {
    * The cloud field, derived from the convection frame by frame.
    *
    * A cloud exists where a source's column has reached the damp layer, at the height the column
-   * got to, and above the axis the wind has leaned it to. A cloud whose source stops keeps
-   * drifting and evaporates: that is the only way "the thermal has gone" can be legible from the
-   * cockpit, and it is why a pilot who waits too long under a flattening cloud lands out.
+   * got to, and above the axis the wind has leaned it to. A cloud is one pulse's: cut off, it
+   * drifts and thins out and is never claimed again, and the next pulse starts its own. Watching
+   * one go is the way "the thermal has gone" is actually legible from the cockpit, and it is why a
+   * pilot who waits too long under a flattening cloud lands out.
    */
   skyField(dt) {
-    for (const c of this.clouds) c.feed = 0;
+    // Ownership is settled before the feed flags are cleared. A cloud belongs to the pulse that is
+    // holding it up, and the moment that pulse stops the cloud is on its own for good: it goes on
+    // making its own way downwind and thins out, and the next pulse starts a fresh one at the axis.
+    // Both alternatives here were tried and measured, and both were wrong -- holding a cloud at the
+    // condensation level for its patch made one cloud sit pinned over the ground while the wind
+    // tried to take it away, and letting it drift until it was disqualified let the patch pull the
+    // same cloud back across a kilometre of sky. A real cumulus is one thermal's, about ten minutes
+    // old, and the sky is a queue of them leaving the same warm place.
+    for (const c of this.clouds) {
+      if (c.feed === 0) c.owned = false;
+      c.feed = 0;
+    }
     for (const s of this.sources) {
       if (!s.active || s.top < LCL - 60) continue;
       const a = s.axis(Math.min(s.top, LCL));
       // How much the day is giving, as a pilot would judge it: the climb at cloudbase.
       const strength = clamp(s.wAt(LCL) / 2.6, 0, 1);
-      let c = this.clouds.find((x) => x.seed === s.seed);
+      let c = this.clouds.find((x) => x.seed === s.seed && x.owned);
       if (c === undefined) {
         c = {
-          seed: s.seed, x: a.x, z: a.z, base: LCL, top: LCL + 60, r: 400, opacity: 0, feed: 0,
-          strength, targetTop: s.top, targetR: 400, targetX: a.x, targetZ: a.z,
-          source: s, puffs: makePuffs(s.seed),
+          seed: s.seed, x: a.x, z: a.z, base: LCL, top: LCL + 60, r: 90, opacity: 0, feed: 0,
+          strength, targetTop: s.top, targetX: a.x, targetZ: a.z, aspect: 1, owned: true,
+          source: s,
         };
         this.clouds.push(c);
       }
       c.feed = 1;
+      c.owned = true;
       c.strength = strength;
       c.targetTop = s.top;
       c.targetX = a.x;
       c.targetZ = a.z;
-      // A taller cloud is a wider cloud: the spread of a column that has punched higher
-      // through the inversion is the visible sign of how much the day is giving.
-      c.targetR = 260 + 0.5 * Math.max(s.top - LCL, 60) + 620 * strength;
+      // Width follows depth, and the ratio is the day's own report: a weak source spreads out
+      // under the damp layer and makes cumulus humilis -- wide, flat, and worth a circuit -- and a
+      // strong one keeps climbing and makes cumulus congestus, nearly as tall as it is wide.  Both
+      // come from the same column; width as a function of the climb rate alone, which is what this
+      // line used to be, gave a 2 km lens 200 m thick, and nobody flies to a lens.
+      c.aspect = lerp(1.0, 0.62, strength);
     }
 
     for (const c of this.clouds) {
@@ -334,15 +377,22 @@ export class Sky {
         c.x += d.x * dt * 0.55;
         c.z += d.z * dt * 0.55;
       }
-      // A cumulus that is being fed is bright and stands up; one that has stopped goes grey,
-      // spreads and goes. Both rates are here because the difference is the instrument.
+      // Being fed means standing up, bright, with a floor of your own.  Cut off means sinking back
+      // toward the condensation level over a minute and going pale -- not vanishing, and not
+      // collapsing either, which at these rates was a balloon being let out.
       const want = fed ? clamp(0.34 + 0.42 * c.strength
         + 0.3 * clamp((c.targetTop - LCL) / 800, 0, 1), 0, 1) : 0;
-      c.opacity += (want - c.opacity) * Math.min(1, dt * (want > c.opacity ? 0.5 : 0.055));
-      const topWant = fed ? Math.max(c.base + 80, c.targetTop) : c.base + 40;
-      c.top += (topWant - c.top) * Math.min(1, dt * 0.4);
-      c.r += (c.targetR - c.r) * Math.min(1, dt * 0.25);
-      if (c.opacity < 0.02 && !fed) c.dead = true;
+      c.opacity += (want - c.opacity) * Math.min(1, dt * (want > c.opacity ? 0.5 : 0.02));
+      const topWant = fed ? Math.max(c.base + 80, c.targetTop) : c.base + 90;
+      c.top += (topWant - c.top) * Math.min(1, dt * (fed ? 0.4 : 0.04));
+      // A cut-off cloud goes relatively flatter as it shrinks, and keeps its proportions while it
+      // does.  Letting the width hold its own value while the height fell back to the base produced
+      // a two kilometre raft with an aspect of ten, which is a sheet of stratus; this sky already
+      // has one of those, along the horizon, and it is called haze.
+      if (!fed) c.aspect = Math.min(1.2, c.aspect + dt * 0.012);
+      const rWant = clamp(Math.max(c.top - c.base, 50) * c.aspect, 50, 800);
+      c.r += (rWant - c.r) * Math.min(1, dt * 0.25);
+      if (!fed && c.opacity < 0.02) c.dead = true;
     }
     this.clouds = this.clouds.filter((c) => !c.dead);
   }
@@ -360,7 +410,8 @@ export class Sky {
         s.top = s.y;
       }
       if (s.active && s.top < INVERSION) {
-        s.top = Math.min(INVERSION, s.top + s.wAt(s.top) * BUBBLE_RISE * dt);
+        const gain = s.top > LCL ? MOIST_GAIN : 1;
+        s.top = Math.min(INVERSION, s.top + s.wAt(s.top) * BUBBLE_RISE * gain * dt);
       }
     }
     for (const p of this.parcels) p.step(dt);
@@ -431,29 +482,4 @@ export class Sky {
     }
     return best;
   }
-}
-
-/**
- * The shape of one cumulus, as a list of puffs in the cloud's own unit disc: `dx`, `dz` across,
- * `h` from base to top, `r` the puff's radius as a fraction of the cloud's, `a` its opacity.
- *
- * It lives here because it is the cloud's, and it is seeded from the cloud's source so a cloud
- * keeps its silhouette as it drifts downwind instead of reshuffling every frame.
- */
-function makePuffs(seed) {
-  const r = rng(seed);
-  const puffs = [];
-  for (let i = 0; i < 16; i += 1) {
-    const a = r() * Math.PI * 2;
-    const rad = Math.sqrt(r()) * 0.78;
-    puffs.push({
-      dx: Math.cos(a) * rad, dz: Math.sin(a) * rad, h: r() ** 1.6,
-      r: 0.32 + 0.28 * r(), a: 0.78 + 0.22 * r(),
-    });
-  }
-  // One puff astride the base, sized so the cut leaves a floor rather than a shelf, and one tall
-  // puff for the turret that a growing cumulus puts up first.
-  puffs.push({ dx: 0, dz: 0, h: 0.12, r: 0.44, a: 0.95 });
-  puffs.push({ dx: 0.08, dz: -0.04, h: 0.7, r: 0.46, a: 0.9 });
-  return puffs;
 }

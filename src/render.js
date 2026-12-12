@@ -373,99 +373,167 @@ void main() {
 }`;
 
 const VS_CLOUD = `#version 300 es
-layout(location = 0) in vec2 aCorner;
-layout(location = 1) in vec3 iPuff;
-layout(location = 2) in float iRadius;
-layout(location = 3) in float iLight;
-layout(location = 4) in float iAlpha;
-layout(location = 5) in vec2 iBaseTop;
+// One cumulus, drawn as one closed solid: a pile standing on a flat floor, its flank broken into
+// lobes.  This replaced eighteen overlapping soft sprites per cloud, which could not hold a
+// silhouette -- near in they came out as a grey crate, and far off as a lentil.  A solid costs one
+// instance per cloud, writes depth like anything it hides, and keeps a crisp edge at fifty
+// kilometres, where reading a cloud's shape is most of the game.
+layout(location = 0) in vec3 aSurf;   // dome: (turn, height, 0)   floor: (turn, radius, 1)
+layout(location = 1) in vec4 iBody;   // x, base, z, radius
+layout(location = 2) in vec4 iShape;  // depth, tower, opacity, churn
+layout(location = 3) in vec2 iSeed;   // silhouette seed, churn phase
 uniform mat4 uVP;
-uniform vec3 uRight;
-uniform vec3 uUp;
 uniform vec3 uCam;
 uniform float uFogFar;
-out vec2 vUv;
-out float vLight;
-out float vAlpha;
-out float vSeed;
-out float vFog;
-out float vUnder;
+out vec3 vNormal;
+out vec3 vView;
 out float vAlt;
-out float vSoft;
+out float vThin;
+out float vDepth;
+out float vFog;
+out float vLump;
+
+const float TAU = 6.28318531;
+
+float hash3(vec3 p) {
+  p = fract(p * 0.3183099 + vec3(0.11, 0.27, 0.43));
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+
+float noise3(vec3 x) {
+  vec3 i = floor(x);
+  vec3 f = fract(x);
+  vec3 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), u.x),
+                 mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), u.x), u.y),
+             mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), u.x),
+                 mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), u.x), u.y), u.z);
+}
+
+// How wide the pile is at a height.  A cumulus keeps nearly its full width from its floor up
+// through most of its depth and then closes with a ROUNDED shoulder: the radius falls as
+// sqrt(1 - h), which is a dome.  The first version of this closed as (1 - h), which is a cone, and
+// every cloud in the sky came out as a moose-dung tepee.  'tower' says how long it holds its width
+// -- a cloud whose column is still punching stands up, which is the turret a pilot aims at.
+float profile(float h, float tower) {
+  float q = clamp(h, 0.0, 1.0);
+  return sqrt(max(1.0 - pow(q, mix(2.0, 3.6, tower)), 0.0));
+}
+
+// The lobes.  Looked up in the pile's own three dimensions rather than across (turn, height):
+// a bump field taken in those parameters is degenerate on a surface of revolution, because height
+// is one revolution's worth of arc long -- it lays long horizontal ribs round the flank, and that
+// corrugation is what made the first version of this look like a washboard tepee.  Features have to
+// be the same size in every direction, so the field is sampled at the point itself.  Three octaves
+// because a cumulus is three scales at once: the turrets it is a pile of, the lumps on each
+// turret, and the crisp edge that boils.  Only the last one carries churn, and it rises upward, so
+// a cloud stops moving when its source stops feeding it and otherwise visibly churns up.
+float lobes(vec3 p, float s, float churn) {
+  float a = (noise3(p * 2.2 + s) - 0.5) * 1.0;
+  a += (noise3(p * 5.3 + s * 2.3 + 11.0) - 0.5) * 0.46;
+  a += (noise3(p * 11.7 + s * 3.7 + vec3(0.0, -churn, 0.0)) - 0.5) * 0.20;
+  return a;
+}
+
+float bumpAt(float h) { return mix(0.10, 0.40, smoothstep(0.0, 0.55, h)); }
+
+vec3 pile(float u, float h, float tower, float s, float churn) {
+  float ang = TAU * u;
+  float f = profile(h, tower);
+  vec3 q = vec3(f * cos(ang), h * 1.15, f * sin(ang));
+  f = max(f * (1.0 + bumpAt(h) * lobes(q, s, churn)), 0.0);
+  return vec3(f * cos(ang), h, f * sin(ang));
+}
+
 void main() {
-  vec3 world = iPuff + uRight * (aCorner.x * iRadius) + uUp * (aCorner.y * iRadius);
-  vUv = aCorner;
-  vLight = iLight;
-  vAlpha = iAlpha;
-  vSeed = iPuff.x * 0.0013 + iPuff.z * 0.0017;
-  // Metres below this cloud's floor: negative inside it, positive in the clear air underneath.
-  vUnder = iBaseTop.x - world.y;
-  vAlt = clamp((world.y - iBaseTop.x) / max(iBaseTop.y - iBaseTop.x, 60.0), 0.0, 1.0);
-  // How soft the base cut is for this puff: a fixed number of metres would be a razor on a
-  // 200 m turret and a smear on a 1 km one, and it is the razor that draws a straight line
-  // across a soft sprite. A tenth of the puff's own radius keeps the floor flat-looking at
-  // every size and never leaves a chord you can measure with a ruler.
-  vSoft = clamp(iRadius * 0.10, 22.0, 110.0);
-  vFog = 1.0 - exp(-pow(length(world - uCam) / uFogFar, 1.5));
+  float u = aSurf.x;
+  float h = aSurf.y;
+  float tower = iShape.y;
+  float s = iSeed.x;
+  float churn = iShape.w + iSeed.y;
+  vec3 p;
+  vec3 n;
+  if (aSurf.z > 0.5) {
+    // The floor: a disc lying in this cloud's own condensation level.  Its rim is pile() at height
+    // zero, evaluated the same way, so dome and floor cannot come apart into a crack to see through.
+    vec3 rim = pile(u, 0.0, tower, s, churn);
+    p = vec3(rim.x * h, 0.0, rim.z * h);
+    n = vec3(0.0, -1.0, 0.0);
+  } else {
+    vec3 du = pile(u + 0.0012, h, tower, s, churn) - pile(u - 0.0012, h, tower, s, churn);
+    vec3 dh = pile(u, min(h + 0.0035, 1.0), tower, s, churn)
+            - pile(u, max(h - 0.0035, 0.0), tower, s, churn);
+    n = cross(dh, du);
+    n = dot(n, n) < 1e-12 ? vec3(0.0, 1.0, 0.0) : normalize(n);
+    p = pile(u, h, tower, s, churn);
+  }
+  vec3 world = iBody.xyz + vec3(p.x * iBody.w, p.y * iShape.x, p.z * iBody.w);
+  // The pile is stretched by different amounts across and up, so its normal goes back through the
+  // inverse transpose (1/r, 1/depth, 1/r) -- otherwise the shading is wrong by the aspect ratio.
+  n = normalize(vec3(n.x / max(iBody.w, 1.0), n.y / max(iShape.x, 1.0), n.z / max(iBody.w, 1.0)));
+  vNormal = n;
+  vView = uCam - world;
+  vAlt = clamp(p.y, 0.0, 1.0);
+  vThin = iShape.z;
+  vDepth = iShape.x;
+  // The cloud's own lobes, asked again at a coarser scale: this is what breaks up the floor, which
+  // otherwise comes out as a painted plate.  A real cumulus base is ragged, walled off in places
+  // and sagging in others, and the raggedness is the same weather that made the top.
+  vLump = noise3(vec3(p.x, p.y * 0.55, p.z) * 2.6 + s);
+  vFog = 1.0 - exp(-pow(length(vView) / uFogFar, 1.6));
   gl_Position = uVP * vec4(world, 1.0);
 }`;
 
 const FS_CLOUD = `#version 300 es
 precision highp float;
-in vec2 vUv;
-in float vLight;
-in float vAlpha;
-in float vSeed;
-in float vFog;
-in float vUnder;
+in vec3 vNormal;
+in vec3 vView;
 in float vAlt;
-in float vSoft;
+in float vThin;
+in float vDepth;
+in float vFog;
+in float vLump;
+uniform vec3 uSun;
 uniform vec3 uSunTint;
 uniform vec3 uShade;
-uniform vec3 uFogGround;
+uniform vec3 uZenith;
+uniform vec3 uHorizon;
 out vec4 frag;
 
-float h2(vec2 p) {
-  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-}
-float vn(vec2 p) {
-  vec2 i = floor(p);
-  vec2 q = fract(p);
-  vec2 u = q * q * (3.0 - 2.0 * q);
-  return mix(mix(h2(i), h2(i + vec2(1.0, 0.0)), u.x),
-             mix(h2(i + vec2(0.0, 1.0)), h2(i + vec2(1.0, 1.0)), u.x), u.y);
-}
 void main() {
-  // The silhouette.  Three sines around the centre stop a puff being a circle; a noise then eats
-  // into the outline, harder the higher the puff sits.  That gradient is physical: the top of a
-  // cumulus is where the bubble is mixing with the dry air above it and crumbling, and the bottom
-  // is not, which is why the underside of a real cloud is the cleanest line in the sky.
-  float ang = atan(vUv.y, vUv.x);
-  float r = length(vUv);
-  r *= 1.0 + 0.10 * sin(ang * 3.0 + vSeed) + 0.07 * sin(ang * 5.0 - vSeed * 1.7)
-           + 0.05 * sin(ang * 9.0 + vSeed * 0.3);
-  r += (vn(vUv * 3.0 + vSeed) - 0.5) * (0.13 + 0.40 * vAlt);
-  float a = 1.0 - smoothstep(0.64, 0.96, r);
-  // A cumulus has a floor.  Every cloud in this sky shares one condensation level, so one cut
-  // lands every puff at the same altitude and the bases come out flat and level -- the line a
-  // pilot steers by, and the one a cotton-wool billboard can never give you.  The ramp is about
-  // twenty metres of world height, not of the sprite, so it stays crisp at ten kilometres.
-  a *= 1.0 - smoothstep(-vSoft * 0.5, vSoft, vUnder);
-  if (a < 0.004) discard;
-  float l = clamp(vLight, 0.0, 1.0);
-  vec3 col = mix(uShade, uSunTint, pow(l, 0.7));
-  // The underside of a cumulus is in its own shadow.  How dark, and how far up the grey reaches,
-  // is how you read how thick the cloud is -- which is how you guess how hard the lift under it
-  // is going to be.  That is not decoration; it is the instrument.
-  col *= mix(0.60, 1.0, smoothstep(0.0, 0.45, vAlt));
-  // The sun-side rim is the brightest thing in the sky, and it is what tells you where the sun
-  // is when the cloud is between you and it.
-  // The sun-side rim. Held to the puffs that are actually in the sun, because every overlapping
-  // puff used to add its own patch of glare and a cumulus came out dotted with lit hotspots like
-  // a plate of drops.
-  col += vec3(0.09, 0.07, 0.035) * pow(max(0.0, 1.0 - r * 1.35), 9.0) * smoothstep(0.72, 1.0, l);
-  col = mix(col, uFogGround, clamp(vFog, 0.0, 1.0));
-  frag = vec4(col, a);
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(vView);
+  vec3 ray = -V;
+  float wrap = pow(clamp(dot(N, uSun) * 0.5 + 0.5, 0.0, 1.0), 1.5);
+  // Cloud is a multiply-scattering medium: never black, and its terminator is soft.  A lambert cut
+  // at ninety degrees is what makes a shaded sphere look like a ball and not like a cloud.
+  vec3 col = mix(uShade, uSunTint, wrap);
+  // A cumulus floor is in its own shadow.  How dark it is, and how far up the grey climbs, is how
+  // thick the cloud is -- and that is the instrument for how hard the lift underneath is going to
+  // be.  A 900 m cloud is dark for a reason; a 200 m one is not, and must not pretend to be.
+  float thick = clamp(vDepth / 1000.0, 0.0, 1.0);
+  float floorShade = 1.0 - smoothstep(0.0, mix(0.12, 0.5, thick), vAlt);
+  col *= 1.0 - floorShade * mix(0.16, 0.44, thick);
+  // The underside is not one flat tone.  It is broken by the same lobes that broke the top, and it
+  // picks up the blue of the sky beneath it, which is why a cloud base is blue-grey rather than
+  // charcoal -- the first version of this floor was a uniform dark ellipse and read as a plate
+  // hanging in the sky rather than as the bottom of something.
+  col *= mix(1.0, 0.84 + 0.32 * vLump, floorShade);
+  col += vec3(0.035, 0.05, 0.075) * floorShade;
+  // The silver edge: surface turned away from the eye and towards the sun is cloud seen through its
+  // whole thickness from the side at once.  It is the brightest thing in a sky, and it is what tells
+  // you where the sun is when a cloud is in front of it.
+  col += uSunTint * pow(1.0 - abs(dot(N, V)), 3.0) * pow(max(dot(N, uSun), 0.0), 1.6) * 0.40;
+  // Forward scatter: look towards the sun through the thin top of a cloud and it glows.
+  col += vec3(0.62, 0.55, 0.42) * pow(max(dot(ray, uSun), 0.0), 7.0) * (1.0 - wrap) * 0.20;
+  // Airmass, and the end of a cloud.  Both fade into the sky that is actually behind this pixel
+  // rather than into one flat haze colour: a thin cloud forty degrees up has to dissolve into blue,
+  // or a sky full of evaporating cumulus comes out spotted with grey wads.
+  vec3 sky = mix(uHorizon, uZenith, pow(clamp(ray.y, 0.0, 1.0), 0.42));
+  col = mix(col, sky, clamp(vFog, 0.0, 1.0));
+  col = mix(sky, col, clamp(vThin, 0.0, 1.0));
+  frag = vec4(col, 1.0);
 }`;
 
 const VS_MESH = `#version 300 es
@@ -778,7 +846,7 @@ export function createRenderer(canvas, heightmap) {
     ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uFogGround',
       'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark']);
   const cloud = program(gl, VS_CLOUD, FS_CLOUD,
-    ['uVP', 'uRight', 'uUp', 'uCam', 'uFogFar', 'uSunTint', 'uShade', 'uFogGround']);
+    ['uVP', 'uCam', 'uFogFar', 'uSun', 'uSunTint', 'uShade', 'uZenith', 'uHorizon']);
   const mesh = program(gl, VS_MESH, FS_MESH,
     ['uVP', 'uModel', 'uFadeH', 'uUnlit', 'uSun', 'uTints', 'uFogGround', 'uFog', 'uAlpha']);
 
@@ -821,16 +889,45 @@ export function createRenderer(canvas, heightmap) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-  const MAX_PUFFS = 4096;
-  const PUFF_FLOATS = 8;
-  // Per instance: centre xyz, radius, light, alpha, and the cloud's own floor and ceiling --
-  // eight floats, one interleaved buffer.  The floor is what lets the fragment shader cut every
-  // puff at the same altitude, which is what a cumulus base actually is.
-  const puffBuf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, puffBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, MAX_PUFFS * PUFF_FLOATS * 4, gl.DYNAMIC_DRAW);
-  const puffData = new Float32Array(MAX_PUFFS * PUFF_FLOATS);
-  const puffVao = gl.createVertexArray();
+  // --- the cumulus pile: one closed surface, instanced once per cloud
+  // Clouds nearer than this are always drawn; beyond it they are a few pixels against a washed-out
+  // horizon, and the pile's vertex shader is not free on a phone.  The list is sorted so the sky
+  // empties from the far end: a cloud you are flying towards is never the one that gets dropped.
+  const CLOUD_RANGE = 45000;
+  const MAX_CLOUDS = 96;
+  const CLOUD_FLOATS = 10;
+  // (turn, height, kind) per vertex: the dome is a 40 x 18 grid of height strips and the floor is
+  // a fan out to the dome's own lowest ring.  `kind` is all the vertex shader needs to know about
+  // a vertex, because everything else about the shape is a function of its own coordinates.
+  const cloudVerts = (() => {
+    const turns = 32;
+    const rings = 14;
+    const out = [];
+    const at = (t, h, kind) => out.push(t, h, kind);
+    for (let j = 0; j < rings; j += 1) {
+      const h0 = j / rings;
+      const h1 = (j + 1) / rings;
+      for (let i = 0; i < turns; i += 1) {
+        const a = i / turns;
+        const b = (i + 1) / turns;
+        at(a, h0, 0); at(a, h1, 0); at(b, h1, 0);
+        at(a, h0, 0); at(b, h1, 0); at(b, h0, 0);
+      }
+    }
+    for (let i = 0; i < turns; i += 1) {
+      at(0, 0, 1); at((i + 1) / turns, 1, 1); at(i / turns, 1, 1);
+    }
+    return new Float32Array(out);
+  })();
+  const CLOUD_TRIS = cloudVerts.length / 9;
+  const cloudSurfBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, cloudSurfBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, cloudVerts, gl.STATIC_DRAW);
+  const cloudBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, cloudBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, MAX_CLOUDS * CLOUD_FLOATS * 4, gl.DYNAMIC_DRAW);
+  const cloudData = new Float32Array(MAX_CLOUDS * CLOUD_FLOATS);
+  const cloudVao = gl.createVertexArray();
 
   function makeMeshMesh(m) {
     const vao = gl.createVertexArray();
@@ -864,7 +961,7 @@ export function createRenderer(canvas, heightmap) {
   const proj = new Float32Array(16);
   const model = new Float32Array(16);
 
-  let drawn = { puffs: 0, triangles: 0 };
+  let drawn = { clouds: 0, triangles: 0 };
 
   function resize(cssW, cssH, dprCap) {
     const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
@@ -878,50 +975,41 @@ export function createRenderer(canvas, heightmap) {
   }
 
   /**
-   * Lay out this frame's puffs from the clouds the convection has built.
+   * This frame's clouds, one instance each.
    *
-   * Two orders matter and they are opposites.  The buffer is a budget, so the clouds nearest the
-   * glider claim it first -- a cloud you are flying towards is worth more instances than one on
-   * the horizon.  The drawing is alpha blended with depth writes off, so it has to go far to
-   * near.  Hence: sort near to far, fill from the front, write out from the back.
+   * The pile is described by four numbers the convection already knows: where its floor is, how
+   * wide, how deep, and how much of it is still being fed.  Nothing here invents a shape.  A cloud
+   * standing under the inversion with its column still punching gets `tower` and grows upward; one
+   * whose source has let go flattens, because its `top` is falling back toward its base, and its
+   * churn stops, because a decaying cumulus is not boiling any more.
    */
-  const puffOrder = [];
-  function fillPuffs(skyObj, sun, eye) {
-    puffOrder.length = 0;
+  const order = [];
+  function fillClouds(skyObj, time, eye) {
+    order.length = 0;
     for (const c of skyObj.clouds) {
-      if (c.puffs === null || c.opacity < 0.02) continue;
-      puffOrder.push(c);
+      if (c.opacity < 0.02) continue;
+      const d = Math.hypot(c.x - eye[0], c.z - eye[2]);
+      if (d > CLOUD_RANGE) continue;
+      order.push([d, c]);
     }
-    puffOrder.sort((a, b) => Math.hypot(a.x - eye[0], a.z - eye[2])
-                           - Math.hypot(b.x - eye[0], b.z - eye[2]));
-    let budget = MAX_PUFFS;
-    let n = 0;
-    while (n < puffOrder.length && budget >= puffOrder[n].puffs.length) {
-      budget -= puffOrder[n].puffs.length;
-      n += 1;
-    }
+    order.sort((a, b) => a[0] - b[0]);
+    if (order.length > MAX_CLOUDS) order.length = MAX_CLOUDS;
     let k = 0;
-    for (let i = n - 1; i >= 0; i -= 1) {
-      const c = puffOrder[i];
-      const depth = Math.max(c.top - c.base, 120);
-      for (const p of c.puffs) {
-        const o = k * PUFF_FLOATS;
-        const rad = p.r * c.r * (1 - 0.3 * p.h);
-        puffData[o] = c.x + p.dx * c.r;
-        // The puff centre, with nothing added: the base cut needs to know where the puff really
-        // is, and lifting it used to be how the underside got a horizontal shelf sticking out
-        // past the cloud's own silhouette.
-        puffData[o + 1] = c.base + p.h * depth;
-        puffData[o + 2] = c.z + p.dz * c.r;
-        puffData[o + 3] = rad;
-        // Sunlit on top and on the side the low sun is coming from; the base of a cumulus is
-        // dark, and that is most of what makes a cumulus read as a cumulus.
-        puffData[o + 4] = clamp(0.05 + 1.05 * p.h - 0.5 * sun[0] * p.dx, 0, 1);
-        puffData[o + 5] = c.opacity * p.a;
-        puffData[o + 6] = c.base;
-        puffData[o + 7] = c.top;
-        k += 1;
-      }
+    for (const [, c] of order) {
+      const o = k * CLOUD_FLOATS;
+      cloudData[o] = c.x;
+      cloudData[o + 1] = c.base;
+      cloudData[o + 2] = c.z;
+      cloudData[o + 3] = c.r;
+      cloudData[o + 4] = Math.max(c.top - c.base, 90);
+      cloudData[o + 5] = clamp(c.feed * c.strength, 0, 1);
+      cloudData[o + 6] = c.opacity;
+      // Radians of churn per second of the day's own clock rather than of wall time: a screenshot
+      // has to be a picture of a state, and the surface of a feeding cumulus is part of it.
+      cloudData[o + 7] = c.feed > 0 ? time * 0.05 : 0;
+      cloudData[o + 8] = (c.seed % 997) / 997 * 6.283;
+      cloudData[o + 9] = (c.seed % 89) / 89;
+      k += 1;
     }
     return k;
   }
@@ -932,7 +1020,7 @@ export function createRenderer(canvas, heightmap) {
     gl.viewport(0, 0, w, h);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    drawn.puffs = 0;
+    drawn.clouds = 0;
     drawn.triangles = 0;
 
     const eye = v.cam.eye;
@@ -1058,41 +1146,43 @@ export function createRenderer(canvas, heightmap) {
       gl.disable(gl.BLEND);
     }
 
-    // --- clouds, far to near, no depth writes
-    const n = fillPuffs(v.sky, v.sun, eye);
+    // --- the cumulus: opaque, depth-writing, one instance each.  No sorting and no blending is
+    // the point of drawing them as solids; a thinning cloud fades into the sky behind it in the
+    // fragment shader instead of relying on a draw order to happen to be right.
+    const n = fillClouds(v.sky, v.time, eye);
     if (n > 0) {
       gl.useProgram(cloud.p);
       gl.uniformMatrix4fv(cloud.u.uVP, false, vp);
-      gl.uniform3f(cloud.u.uRight, rx, ry, rz);
-      gl.uniform3f(cloud.u.uUp, ux, uy, uz);
       gl.uniform3f(cloud.u.uCam, eye[0], eye[1], eye[2]);
-      gl.uniform1f(cloud.u.uFogFar, 26000);
-      gl.uniform3f(cloud.u.uSunTint, 1.04, 0.99, 0.93);
-      gl.uniform3f(cloud.u.uShade, 0.55, 0.585, 0.63);
-      gl.uniform3f(cloud.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
-      gl.bindVertexArray(puffVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, puffBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, puffData.subarray(0, n * PUFF_FLOATS));
-      const stride = PUFF_FLOATS * 4;
-      const layout = [[1, 3, 0], [2, 1, 12], [3, 1, 16], [4, 1, 20], [5, 2, 24]];
-      for (const [loc, size, off] of layout) {
+      // Less air than the ground gets: a cumulus is a kilometre above the haze layer and it is
+      // sunlit from the side, so it keeps its shape at twenty kilometres when the fields below it
+      // have gone pale.  Fogging the clouds like the ground -- which is what the first version of
+      // this line did -- turned the whole skyline into specks and the sky back into a gradient.
+      gl.uniform1f(cloud.u.uFogFar, 34000);
+      gl.uniform3fv(cloud.u.uSun, v.sun);
+      gl.uniform3f(cloud.u.uSunTint, 1.07, 1.03, 0.97);
+      gl.uniform3f(cloud.u.uShade, 0.475, 0.505, 0.555);
+      gl.uniform3fv(cloud.u.uZenith, SKY_ZENITH);
+      gl.uniform3fv(cloud.u.uHorizon, SKY_HORIZON);
+      gl.bindVertexArray(cloudVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, cloudBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, cloudData.subarray(0, n * CLOUD_FLOATS));
+      const stride = CLOUD_FLOATS * 4;
+      for (const [loc, size, off] of [[1, 4, 0], [2, 4, 16], [3, 2, 32]]) {
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, off);
         gl.vertexAttribDivisor(loc, 1);
       }
-      // The quad's own corners are input 0 and the per-instance stream starts at 1 -- the
-      // locations the cloud vertex shader states, and the reason they are stated.
-      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      // The pile's own vertices are input 0 and the instance streams start at 1, which is what the
+      // vertex shader's layout statements say and the reason they are stated there.
+      gl.bindBuffer(gl.ARRAY_BUFFER, cloudSurfBuf);
       gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       gl.vertexAttribDivisor(0, 0);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n);
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
-      drawn.puffs = n;
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, cloudVerts.length / 3, n);
+      for (const loc of [1, 2, 3]) gl.vertexAttribDivisor(loc, 0);
+      drawn.clouds = n;
+      drawn.triangles += n * CLOUD_TRIS;
     }
     gl.bindVertexArray(null);
 
