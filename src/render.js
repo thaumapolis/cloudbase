@@ -29,9 +29,14 @@ import { clamp } from './util.js';
 /**
  * Unit vector toward the sun: south-west, about 34 degrees up.
  *
- * High enough that a cloud's shadow lands a mile or two from the cloud rather than five, which is
- * what makes the shadow a cue for the column under it instead of a coincidence on the ground, and
- * still low enough to rake the fields and give the relief something to say.
+ * High enough that a cloud's shadow lands a mile or two from the cloud rather than five, so a dark
+ * patch still reads as belonging to the cloud above it, and still low enough to rake the fields and
+ * give the relief something to say.
+ *
+ * A shadow is not a cue for the lift, whatever soaring folklore says, and this file should not
+ * imply otherwise: a shadow is cast away from the sun while a column is leaning with the wind, and
+ * those are two different directions. A dark patch on the ground marks the cloud. The lift is where
+ * the column meets the ground, which is upwind of the cloud -- see the README.
  */
 export const SUN = (() => {
   const v = [-0.66, 0.559, 0.50];
