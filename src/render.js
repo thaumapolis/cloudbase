@@ -47,9 +47,24 @@ export const SUN = (() => {
 /** Sky colours at the three places they matter. The terrain fogs into the second one. */
 const SKY_ZENITH = [0.09, 0.26, 0.47];
 const SKY_HORIZON = [0.74, 0.78, 0.82];
-// The ground the sky shows below its own horizon line has to be the colour the terrain has
-// already become at the far edge of the clipmap, or the world ends in a visible line.
-const SKY_GROUND = [0.70, 0.745, 0.80];
+
+// Forward scatter along the horizon, shared by the sky and the ground.  The sky has to paint it
+// below its own line and the terrain has to arrive at exactly it at the far edge of the clipmap,
+// because the two are one thing -- airmass -- and where they disagree the horizon stops being the
+// end of the world and becomes a seam between two paintings of it.  The first version of this had
+// the terrain fogging to a cold `uHorizon` while the sky above it carried up to 34 per cent more
+// red in the sun's azimuth, and every picture showed a pale band lying along the horizon line.
+const GLSL_AIR = `
+const vec3 WARM = vec3(1.34, 1.11, 0.86);
+
+float forwardScatter(vec2 dirXZ, vec2 sunXZ) {
+  vec2 sd = normalize(sunXZ + vec2(1e-5));
+  return pow(max(dot(normalize(dirXZ + vec2(1e-5)), sd), 0.0), 1.7);
+}
+
+vec3 airColour(vec2 dirXZ, vec2 sunXZ, vec3 horizon) {
+  return mix(horizon, horizon * WARM, forwardScatter(dirXZ, sunXZ) * 0.85);
+}`;
 
 const VS_SKY = `#version 300 es
 layout(location = 0) in vec2 aQuad;
@@ -70,7 +85,7 @@ in vec3 vDir;
 uniform vec3 uSun;
 uniform vec3 uZenith;
 uniform vec3 uHorizon;
-uniform vec3 uGround;
+${GLSL_AIR}
 uniform vec3 uWind;   // the wind the veil is stretched by: x, z, speed
 uniform float uTime;
 out vec4 frag;
@@ -91,10 +106,12 @@ void main() {
   // The sky is not zonal.  Forward scatter lays a bright warm wedge along the horizon in the
   // sun's azimuth and leaves the far side a pale cold blue-grey, and on flat country with no
   // cumulus that wedge is how you know which way you are going.
-  vec2 sd = normalize(vec2(uSun.x, uSun.z) + vec2(1e-5));
-  float az = max(dot(normalize(vec2(d.x, d.z) + vec2(1e-5)), sd), 0.0);
+  vec2 sunXZ = vec2(uSun.x, uSun.z);
   float low = 1.0 - pow(t, 0.55);
-  col = mix(col, uHorizon * vec3(1.34, 1.11, 0.86), pow(az, 1.7) * low * 0.85);
+  // Weighted by the wedge, not by lowness alone: the base gradient above already ends at
+  // uHorizon, and pulling the whole lower sky to it washed the blue out of the top half of every
+  // picture.  What the wedge adds is the warm side, and only in the sun's azimuth.
+  col = mix(col, uHorizon * WARM, forwardScatter(d.xz, sunXZ) * low * 0.85);
   // Cirrus. A thermal afternoon hardly ever gives you a sky that is a pure gradient: two or three
   // times above the cumulus there is a veil of ice crystal dragged out along the wind, and it is
   // the difference between a sky and a painted backdrop. The ray is put down onto a plane a
@@ -111,7 +128,15 @@ void main() {
   float s = max(dot(d, uSun), 0.0);
   // The disc, the inner glare, and the wide warm wash that makes a west-facing sky feel late.
   col += vec3(1.0, 0.86, 0.66) * (pow(s, 2200.0) * 6.0 + pow(s, 30.0) * 0.34 + pow(s, 4.0) * 0.13);
-  if (d.y < 0.0) col = mix(uHorizon, uGround, clamp(-d.y * 7.0, 0.0, 1.0));
+  if (d.y < 0.0) {
+    // Below the line there is no ground to show, only the same airmass seen through more of it:
+    // the drawn world reaches 51 km out, so this covers the couple of degrees under the horizon
+    // and nowhere else.  It is exactly the colour the terrain converges to at its far edge, which
+    // is the whole reason this is one function rather than a colour per shader.  A second constant
+    // here -- a ground tone slightly darker than the sky's -- drew a line across every picture at
+    // the moment the clipmap ran out.
+    col = airColour(d.xz, sunXZ, uHorizon);
+  }
   col += (grain(gl_FragCoord.xy) - 0.5) / 255.0;
   frag = vec4(col, 1.0);
 }`;
@@ -216,6 +241,8 @@ float hedgeCoverage(vec2 q, float fscale) {
   return (1.0 - smoothstep(halfw * 0.6, halfw * 1.7 + fwidth(edge), edge))
        * step(0.17, hash(cell.yx + 7.3));
 }
+
+${GLSL_AIR}
 
 void main() {
   vec2 P = vWorld.xz;
@@ -398,9 +425,8 @@ void main() {
   // brightens the sky above the sun brightens the ground towards it, and if the two disagree the
   // horizon stops being the end of the world and becomes a line drawn across the picture.
   vec3 vd = normalize(vView);
-  vec2 sd = normalize(vec2(uSun.x, uSun.z) + vec2(1e-5));
-  float az = max(dot(normalize(vec2(vd.x, vd.z) + vec2(1e-5)), sd), 0.0);
-  vec3 haze = mix(uFogGround, uFogGround * vec3(1.34, 1.11, 0.86), pow(az, 1.7) * 0.85);
+  vec2 sunXZ = vec2(uSun.x, uSun.z);
+  vec3 haze = mix(uFogGround, uFogGround * WARM, forwardScatter(vd.xz, sunXZ) * 0.85);
   // Right at the horizon there is enough air in the way for the ground to simply be sky.
   float fg = 1.0 - exp(-pow(vDist / 13000.0, 1.15));
   // ...and the last step to the sky's own colour is taken by distance, because anything gated on
@@ -408,9 +434,30 @@ void main() {
   // pale curve across the middle of the picture, running parallel to the horizon and impossible to
   // mistake for anything but a shoreline. There is no shoreline. The convergence is left to the
   // air, and the azimuthal warmth survives it because the far colour carries the same wedge.
-  vec3 far = mix(haze, uHorizon, clamp(1.0 - exp(-pow(vDist / 17000.0, 1.4)), 0.0, 1.0));
+  vec3 far = mix(haze, airColour(vd.xz, sunXZ, uHorizon),
+                 clamp(1.0 - exp(-pow(vDist / 17000.0, 1.4)), 0.0, 1.0));
   lit = mix(lit, far, clamp(fg, 0.0, 1.0));
   frag = vec4(lit, 1.0);
+}`;
+
+// Value noise, shared by the two halves of the cloud program: the vertex shader breaks the
+// silhouette with it and the fragment shader breaks the surface with it, and the two have to agree
+// about what a bump is or the texture would slide over the shape it belongs to.
+const GLSL_NOISE3 = `
+float hash3(vec3 p) {
+  p = fract(p * 0.3183099 + vec3(0.11, 0.27, 0.43));
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+
+float noise3(vec3 x) {
+  vec3 i = floor(x);
+  vec3 f = fract(x);
+  vec3 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), u.x),
+                 mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), u.x), u.y),
+             mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), u.x),
+                 mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), u.x), u.y), u.z);
 }`;
 
 const VS_CLOUD = `#version 300 es
@@ -434,24 +481,11 @@ out float vDepth;
 out float vFog;
 out vec2 vBase;
 out float vRad;
+out vec3 vLocal;
+out float vKm;
 
 const float TAU = 6.28318531;
-
-float hash3(vec3 p) {
-  p = fract(p * 0.3183099 + vec3(0.11, 0.27, 0.43));
-  p *= 17.0;
-  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-}
-
-float noise3(vec3 x) {
-  vec3 i = floor(x);
-  vec3 f = fract(x);
-  vec3 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), u.x),
-                 mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), u.x), u.y),
-             mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), u.x),
-                 mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), u.x), u.y), u.z);
-}
+${GLSL_NOISE3}
 
 // How wide the pile is at a height.  A cumulus keeps nearly its full width from its floor up
 // through most of its depth and then closes with a ROUNDED shoulder: the radius falls as
@@ -478,14 +512,40 @@ float lobes(vec3 p, float s, float churn) {
   return a;
 }
 
-float bumpAt(float h) { return mix(0.10, 0.40, smoothstep(0.0, 0.55, h)); }
+float bumpAt(float h) { return mix(0.12, 0.62, smoothstep(0.0, 0.5, h)); }
+
+// How tall the pile is at this turn.  A cumulus is not one dome: it is a heap of turrets, each of
+// which stopped rising when its own bit of air ran out of buoyancy, so the crown is several metres
+// of difference in height per ten degrees of azimuth.  Applied to the height rather than to the
+// width, because closing a dome by shrinking its radius leaves a hole in the top of the cloud for
+// anyone above it to look down through.
+float crown(float u, float s) {
+  float ang = TAU * u;
+  // Four to six turrets, not forty.  The sample point travels a small circle in the noise, so the
+  // field goes round a handful of times: asked for more, neighbouring turns of the 40 land on
+  // different noise cells, the shell closes at wildly different heights 9 degrees apart, and the
+  // cloud grows a thicket of needles off its crown.
+  return 1.0 + 0.11 * (noise3(vec3(cos(ang), 3.1, sin(ang)) * 0.9 + s) - 0.5) * 2.0;
+}
 
 vec3 pile(float u, float h, float tower, float s, float churn) {
   float ang = TAU * u;
   float f = profile(h, tower);
   vec3 q = vec3(f * cos(ang), h * 1.15, f * sin(ang));
   f = max(f * (1.0 + bumpAt(h) * lobes(q, s, churn)), 0.0);
-  return vec3(f * cos(ang), h, f * sin(ang));
+  return vec3(f * cos(ang), h * crown(u, s), f * sin(ang));
+}
+
+// How far below the condensation level a point of the base hangs, in the pile's own height units.
+float baseSag(float u, float h, float tower, float s, float churn) {
+  vec3 rim = pile(u, 0.0, tower, s, churn);
+  vec3 q = vec3(rim.x * h, 0.0, rim.z * h);
+  return -0.06 * (1.0 - h * h) * lobes(q * 1.6, s, churn);
+}
+
+vec3 floorAt(float u, float h, float sag, float tower, float s, float churn) {
+  vec3 rim = pile(u, 0.0, tower, s, churn);
+  return vec3(rim.x * h, sag, rim.z * h);
 }
 
 void main() {
@@ -497,11 +557,22 @@ void main() {
   vec3 p;
   vec3 n;
   if (aSurf.z > 0.5) {
-    // The floor: a disc lying in this cloud's own condensation level.  Its rim is pile() at height
-    // zero, evaluated the same way, so dome and floor cannot come apart into a crack to see through.
-    vec3 rim = pile(u, 0.0, tower, s, churn);
-    p = vec3(rim.x * h, 0.0, rim.z * h);
-    n = vec3(0.0, -1.0, 0.0);
+    // The floor: this cloud's own condensation level, and not a plane.  A cumulus base boils -- it
+    // sags where the air beneath it is still rising, and flattens out towards the edge -- and a
+    // disc with one normal for the whole of it came out as a plate slid under the cloud: from below,
+    // which is where a pilot spends most of their time under a cloud, the sky was full of grey
+    // saucers with straight edges.  The sag tapers to nothing at the rim, where the dome is
+    // evaluated by the same pile(), so the two cannot part into a crack to see the sky through.
+    float sag = baseSag(u, h, tower, s, churn);
+    vec3 q = floorAt(u, h, sag, tower, s, churn);
+    vec3 du = floorAt(u + 0.002, h, baseSag(u + 0.002, h, tower, s, churn), tower, s, churn)
+            - floorAt(u - 0.002, h, baseSag(u - 0.002, h, tower, s, churn), tower, s, churn);
+    vec3 dh = floorAt(u, h + 0.02, baseSag(u, h + 0.02, tower, s, churn), tower, s, churn)
+            - floorAt(u, h - 0.02, baseSag(u, h - 0.02, tower, s, churn), tower, s, churn);
+    p = q;
+    n = cross(dh, du);
+    n = dot(n, n) < 1e-12 ? vec3(0.0, -1.0, 0.0) : normalize(n);
+    n = n.y > 0.0 ? -n : n;
   } else {
     vec3 du = pile(u + 0.0012, h, tower, s, churn) - pile(u - 0.0012, h, tower, s, churn);
     vec3 dh = pile(u, min(h + 0.0035, 1.0), tower, s, churn)
@@ -527,7 +598,12 @@ void main() {
   // How far from the middle of its own floor this point is: 0 under the heart of the cloud, 1 at
   // the rim -- where the dome and the floor meet, so the two cannot disagree about it.
   vRad = aSurf.z > 0.5 ? clamp(h, 0.0, 1.0) : 1.0;
-  vFog = 1.0 - exp(-pow(length(vView) / uFogFar, 1.6));
+  // The point in this cloud's own metres, in all three directions at the same scale.  The pile is
+  // built in units of its own radius and depth, so a noise field taken there would stretch with
+  // the aspect ratio; the fragment shader needs turrets that are the same size wherever they are.
+  vLocal = vec3(p.x * iBody.w, p.y * iShape.x, p.z * iBody.w) / 90.0 + vec3(s, s * 1.7, s * 0.3);
+  vKm = length(vView) / 1000.0;
+  vFog = 1.0 - exp(-pow(vKm * 1000.0 / uFogFar, 1.6));
   gl_Position = uVP * vec4(world, 1.0);
 }`;
 
@@ -541,12 +617,15 @@ in float vDepth;
 in float vFog;
 in vec2 vBase;
 in float vRad;
+in vec3 vLocal;
+in float vKm;
 uniform vec3 uSun;
 uniform vec3 uSunTint;
 uniform vec3 uShade;
 uniform vec3 uZenith;
 uniform vec3 uHorizon;
 out vec4 frag;
+${GLSL_NOISE3}
 
 float hash21(vec2 q) {
   q = fract(q * vec2(123.34, 456.21));
@@ -565,10 +644,36 @@ void main() {
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vView);
   vec3 ray = -V;
-  float wrap = pow(clamp(dot(N, uSun) * 0.5 + 0.5, 0.0, 1.0), 1.5);
+  // The turrets the mesh cannot hold.  A cumulus is 300-900 m deep and its shell is 40 turns by 18
+  // rings, so a bump smaller than about 60 m never reaches the silhouette and one smaller than 200 m
+  // never reaches the shading -- at 1.5 km that is every bump a cumulus actually has, and the result
+  // came out as carved plaster: two grey loaves with a soft wrinkle apiece.
+  //
+  // The field the silhouette is broken by, asked per fragment in the cloud's own metres, puts them
+  // back.  Value alone is not enough -- the first version of this multiplied the colour by the field
+  // and the cloud read as dirty concrete, because a bump you cannot see the light break over is a
+  // smudge.  So the field also tilts the normal, screen-space style: the derivative of the height
+  // across the pixels that sample it is the slope of the bump's flank, and a flank either catches
+  // the sun or turns away from it.  That is what makes it a pile of cauliflower rather than a
+  // texture map.  The finest octave rides on the colour only, and lets go past 2.5 km, where it
+  // would be less than a pixel and would shimmer as the aircraft moves.
+  float h0 = noise3(vLocal);
+  float fine = 1.0 - smoothstep(2.5, 7.0, vKm);
+  float lumps = (h0 - 0.5) + (noise3(vLocal * 2.7 + 7.0) - 0.5) * 0.45 * fine;
+  vec3 dgx = dFdx(vLocal);
+  vec3 dgy = dFdy(vLocal);
+  float dhx = dFdx(h0);
+  float dhy = dFdy(h0);
+  N = normalize(N + (cross(dgy, N) * dhx + cross(N, dgx) * dhy) * 7.5);
+  float wrap = pow(clamp(dot(N, uSun) * 0.5 + 0.5, 0.0, 1.0), 1.35);
   // Cloud is a multiply-scattering medium: never black, and its terminator is soft.  A lambert cut
   // at ninety degrees is what makes a shaded sphere look like a ball and not like a cloud.
   vec3 col = mix(uShade, uSunTint, wrap);
+  // On top of the tilted normal, a crease holds its own shadow and a turret top takes a little more
+  // light -- both weighted by whether the face is lit at all, so the texture turns with the sun
+  // instead of being pasted on.
+  col *= 1.0 - 0.24 * clamp(-lumps * 1.8, 0.0, 1.0);
+  col += uSunTint * clamp(lumps * 1.8, 0.0, 1.0) * wrap * 0.16;
   // A cumulus floor is in its own shadow.  How dark it is, and how far up the grey climbs, is how
   // thick the cloud is -- and that is the instrument for how hard the lift underneath is going to
   // be.  A 900 m cloud is dark for a reason; a 200 m one is not, and must not pretend to be.
@@ -595,7 +700,7 @@ void main() {
   // The silver edge: surface turned away from the eye and towards the sun is cloud seen through its
   // whole thickness from the side at once.  It is the brightest thing in a sky, and it is what tells
   // you where the sun is when a cloud is in front of it.
-  col += uSunTint * pow(1.0 - abs(dot(N, V)), 3.0) * pow(max(dot(N, uSun), 0.0), 1.6) * 0.40;
+  col += uSunTint * pow(1.0 - abs(dot(N, V)), 3.0) * pow(max(dot(N, uSun), 0.0), 1.6) * 0.22;
   // Forward scatter: look towards the sun through the thin top of a cloud and it glows.
   col += vec3(0.62, 0.55, 0.42) * pow(max(dot(ray, uSun), 0.0), 7.0) * (1.0 - wrap) * 0.20;
   // Airmass, and the end of a cloud.  Both fade into the sky that is actually behind this pixel
@@ -912,8 +1017,7 @@ export function createRenderer(canvas, heightmap) {
   if (gl === null) throw new Error('WebGL2 is not available in this browser');
 
   const sky = program(gl, VS_SKY, FS_SKY,
-    ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uGround',
-      'uWind', 'uTime']);
+    ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uWind', 'uTime']);
   const terrain = program(gl, VS_TERRAIN, FS_TERRAIN,
     ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uFogGround',
       'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark']);
@@ -972,8 +1076,8 @@ export function createRenderer(canvas, heightmap) {
   // a fan out to the dome's own lowest ring.  `kind` is all the vertex shader needs to know about
   // a vertex, because everything else about the shape is a function of its own coordinates.
   const cloudVerts = (() => {
-    const turns = 32;
-    const rings = 14;
+    const turns = 40;
+    const rings = 18;
     const out = [];
     const at = (t, h, kind) => out.push(t, h, kind);
     for (let j = 0; j < rings; j += 1) {
@@ -1134,7 +1238,6 @@ export function createRenderer(canvas, heightmap) {
     gl.uniform3fv(sky.u.uSun, v.sun);
     gl.uniform3fv(sky.u.uZenith, SKY_ZENITH);
     gl.uniform3fv(sky.u.uHorizon, SKY_HORIZON);
-    gl.uniform3fv(sky.u.uGround, SKY_GROUND);
     gl.uniform3f(sky.u.uWind, v.wind.x, v.wind.z, Math.hypot(v.wind.x, v.wind.z));
     gl.uniform1f(sky.u.uTime, v.time);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -1234,8 +1337,12 @@ export function createRenderer(canvas, heightmap) {
       // this line did -- turned the whole skyline into specks and the sky back into a gradient.
       gl.uniform1f(cloud.u.uFogFar, 34000);
       gl.uniform3fv(cloud.u.uSun, v.sun);
-      gl.uniform3f(cloud.u.uSunTint, 1.07, 1.03, 0.97);
-      gl.uniform3f(cloud.u.uShade, 0.475, 0.505, 0.555);
+      // Above one, because a cumulus in the sun is the brightest thing in the sky and the eye is
+      // adapted to the haze below it; clipping to white on a turret top is the correct outcome and
+      // the first version of this line kept it off by staying under one, which is how every cloud
+      // in the sky came out the colour of concrete.
+      gl.uniform3f(cloud.u.uSunTint, 1.22, 1.18, 1.08);
+      gl.uniform3f(cloud.u.uShade, 0.375, 0.44, 0.55);
       gl.uniform3fv(cloud.u.uZenith, SKY_ZENITH);
       gl.uniform3fv(cloud.u.uHorizon, SKY_HORIZON);
       gl.bindVertexArray(cloudVao);
