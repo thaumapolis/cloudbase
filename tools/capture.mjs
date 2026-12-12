@@ -68,6 +68,15 @@ for (const pose of POSES) {
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
   await page.goto(pathToFileURL(path.join(ROOT, 'index.html')).href);
   await page.waitForFunction(() => window.cloudbase !== undefined, { timeout: 30000 });
+  // A shader that will not compile does not stop the page: `fatal()` puts the reason on a card and
+  // the model keeps going without a renderer, so the next thing this tool touches is a null and
+  // the failure says "Cannot read properties of null (reading 'draw')". Read the card first.
+  const dead = await page.evaluate(() => {
+    const card = document.querySelector('#card-0');
+    if (card?.querySelector('h1')?.textContent.includes('cannot draw') !== true) return null;
+    return card.querySelector('p')?.textContent ?? 'the page says it cannot draw';
+  });
+  if (dead !== null) throw new Error(`the renderer refused to start: ${dead}`);
   // A page load is not a state. The animation loop starts at boot and runs the world until
   // `freeze()` lands over CDP, which measured 0.40-0.57 s after load across five loads -- a
   // 1.3 m spread in where the aircraft is, and therefore in the ground under it. Every pose has
@@ -100,8 +109,13 @@ for (const pose of POSES) {
       const button = shown?.querySelector('button');
       if (!shown || !button) return { missing: 'no card or no button' };
       const r = button.getBoundingClientRect();
+      const body = shown.querySelector('.body');
       return {
         title: shown.querySelector('h1, h2').textContent.trim(),
+        // A card whose prose is taller than its box scrolls, and the first card of a game is not
+        // something a player should have to scroll to find the rules of.
+        need: body === null ? 0 : body.scrollHeight,
+        have: body === null ? 0 : body.clientHeight,
       button: button.textContent.trim(),
       inside: r.bottom <= window.innerHeight && r.right <= window.innerWidth && r.top >= 0,
       bottom: Math.round(window.innerHeight - r.bottom),
@@ -112,6 +126,10 @@ for (const pose of POSES) {
     });
     if (card.missing !== undefined) errors.push(`card: ${card.missing}`);
     else if (!card.inside) errors.push(`card: the ${card.button} button is off screen`);
+    else if (card.need > card.have + 2 && pose.height > pose.width) {
+      errors.push(`the opening card on a phone has to be scrolled to read the end of it:`
+        + ` the words need ${card.need} px and the card gives ${card.have}`);
+    }
     else if (!card.briefing) errors.push('card: the caption pill is still talking over the card');
     // The bar behind the card has to be the model's, not the markup's. It used to be the markup's,
     // so the first frame of the game showed 0 metres above ground under a card headed

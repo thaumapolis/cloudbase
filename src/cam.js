@@ -40,10 +40,37 @@ const DEG = Math.PI / 180;
 
 /** Wingspan of the ship mesh in render.js, metres. The budget is spent on this. */
 export const SPAN = 15;
-/** Vertical field of view, radians, fixed. The sky shader is handed its tangents and the horizon
- *  sits at a fraction of the frame height; a FOV that breathed with the viewport would slide both
- *  every time a phone was turned. Narrow frames get distance instead. */
+/** The vertical field of view on a frame wide enough not to need help, radians. */
 export const FOVY = 1.05;
+/**
+ * The narrowest horizontal sweep the game will show, as the tangent of its half-angle.
+ *
+ * Held at a fixed 60 degrees vertical, a 390x844 phone gets a horizontal sweep of 30 degrees --
+ * measured, `tan(1.05/2) x 390/844 = 0.269`, against 0.933 across a 16:9 monitor. That is a
+ * telephoto window on the one thing the game is about: a cumulus 8 km away is a few pixels and the
+ * sky either side of it is not in the picture at all, and the ground under the ship is magnified
+ * into slabs.
+ *
+ * 0.30 is a 33 degree sweep, and the vertical with it opens from 60 to 66 degrees. It stops there
+ * because the composition, not the lens, is what has to hold: the eye rides 14.2 degrees above the
+ * ship (`rise / slant`, constant at every viewport by construction), so the ship sits that many
+ * degrees under the horizon, and every extra degree of vertical height pushes the ship down the
+ * picture by its own fraction. At 0.30 the ship lands 4.5 per cent of a frame height higher on a
+ * phone than on a monitor, which is the most the framing test has ever allowed, and the horizon --
+ * the one instrument the frame carries -- does not move at all. 0.38 bought three more degrees of
+ * sky and put the ship eight per cent lower, and the near field turned into slabs again.
+ */
+export const TANX_MIN = 0.30;
+/**
+ * Where the horizon sits, as a fraction of the frame's half-height above the centre.
+ *
+ * A fraction rather than a world slope, because the lens now opens on a narrow frame and a fixed
+ * slope would slide the horizon down the picture as the vertical field grew -- which is the reason
+ * the field was fixed in the first place. This keeps that promise with the field free to move: at
+ * the base field it reproduces the old slope of 0.0467 exactly, because it is that number divided
+ * by `tan(FOVY/2)`.
+ */
+export const HORIZON_FRAC = 0.0801;
 /** How far off the tail the eye sits. Past about this the view is of the ship's side rather than
  *  of it flying away, and the eye is looking across the flight line instead of along it. */
 export const VIEW = 28 * DEG;
@@ -56,12 +83,10 @@ export const AHEAD_MAX = 45;
 export const TIP = 0.86;
 /** Of that, the share spent on the span rather than on the gap ahead of the ship. */
 export const SPAN_SHARE = 0.72;
-/** Eye height above the ship, as a fraction of the side offset, so the vertical composition is a
- *  fixed fraction of the frame at every viewport: `rise / back` is then constant. */
+/** Eye height above the ship, as a fraction of the side offset, on a frame at the base field.
+ *  Scaled with the field below, because what it really holds is the ship's height in the picture:
+ *  `rise / slant` is 0.249 at the base field, and the frame is 14.2 degrees taller on a phone. */
 export const RISE_OF_SIDE = 0.53;
-/** The view axis slopes down by this tangent, which is what puts the horizon a little above the
- *  centre of the frame. Constant, so turning the phone never moves the horizon's fraction. */
-export const PITCH_TAN = 0.0467;
 /** How much of the ship's bank the frame takes.
  *
  * Rolling the camera buys no readable bank angle: the horizon rolls with the aircraft, so the
@@ -81,18 +106,32 @@ export const CAM_ROLL = 0.5;
  * chosen view angle at that distance.
  */
 export function framing(aspect) {
-  const tanX = Math.tan(FOVY / 2) * Math.max(aspect, 0.05);
+  const wide = Math.max(aspect, 0.05);
+  // The vertical field opens only as far as it has to, to keep the horizontal sweep above
+  // TANX_MIN; every frame already wide enough for it keeps the base field untouched.
+  const tanBase = Math.tan(FOVY / 2);
+  const tanY = Math.max(tanBase, TANX_MIN / wide);
+  const fovy = 2 * Math.atan(tanY);
+  const tanX = tanY * wide;
   const spanTan = SPAN_SHARE * TIP * tanX;
   const back = clamp(SPAN / (2 * spanTan), BACK_MIN, BACK_MIN / 0.05);
   const side = back * Math.tan(VIEW);
-  const rise = side * RISE_OF_SIDE;
+  // The eye's height above the ship is a composition, not a rig: it decides how far the ship sits
+  // under the horizon, and "how far" is a fraction of a picture whose height is now a different
+  // number of degrees on a phone than on a monitor. So it is bought in proportion to the field --
+  // at the base field this is exactly `side * RISE_OF_SIDE`, and on a portrait phone the eye rides
+  // 15 per cent higher in exchange for the ship staying where it was.
+  const rise = side * RISE_OF_SIDE * (tanY / tanBase);
   const aimTan = Math.max((TIP - SPAN_SHARE * TIP) * tanX, 0);
   // aimTan = side * ahead / ((ahead + back) * back), solved for `ahead`. The denominator is the
   // room left before the aim would have to sit behind the eye: aiming at the ship is the floor.
   const slack = side - aimTan * back;
   const ahead = slack <= 0 ? 0
     : clamp(aimTan * back * back / slack, 0, AHEAD_MAX);
-  return { back, side, rise, ahead, aimRise: rise - (back + ahead) * PITCH_TAN, fovy: FOVY };
+  return {
+    back, side, rise, ahead, fovy,
+    aimRise: rise - (back + ahead) * HORIZON_FRAC * tanY,
+  };
 }
 
 /**

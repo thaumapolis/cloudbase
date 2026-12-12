@@ -35,7 +35,8 @@ Fly at about 100 km/h between the clouds and slow to 80 when the variometer goes
 
 ## What is simulated, and what the numbers come from
 
-- **Convection.** The ground is heated by a sun at a fixed afternoon angle, warm air comes off it in parcels, and the parcels rise, cool at the dry adiabatic lapse rate, widen, and slow as they entrain the air around them. Where a parcel reaches the condensation level it becomes a cloud; above that level condensation returns heat, so the cloud goes on climbing toward the inversion, which is why cumulus here are as tall as they are wide rather than flat lenses. When a patch of ground stops letting go the cloud sinks back toward the condensation level and hangs there pale, and the next pulse starts a fresh one downwind of it — a cumulus street, and the reason a pilot looks for lift at the near end of a line of cloud.
+- **Convection.** The ground is heated by a sun at a fixed afternoon angle, warm air comes off it in parcels, and the parcels rise, cool at the dry adiabatic lapse rate, widen, and slow as they entrain the air around them. Where a parcel reaches the condensation level it becomes a cloud; above that level condensation returns heat, so the cloud goes on climbing toward the inversion. A cloud's **width is its column's width at the height the cloud has got to** — `300 + 220·q` metres at the ground, spread by 200 m of entrainment per kilometre of climb, so 590-740 m of radius by the cloudbase — with one bound on it, because a pile wider than 2.8 times its depth is the stratus sheet this sky draws along the horizon and calls haze. Measured over a three-hour afternoon: 88 heat sources, 13-23 of them holding a cloud at any one moment, a median fed cloud 120-700 m deep and 0.3-1.8 km across.
+- **The sky is already up in the air at the first frame.** `Sky.mature()` sets the day going mid-afternoon, and it seeds the *clouds* as well as the columns: at the instant the opening card is up this afternoon has 51 clouds in it, the nearest 4.3 km away and dead ahead, with nine inside the 90° the camera can see. It used to seed only the columns, so the first frame of the game — the one every stranger sees, under the words that tell them what the game is — was a clear blue sky, because clouds were otherwise born on the first simulation step.
 - **Wind shear.** The wind at cloudbase is not the wind at the ground, which is why the cloud and the lift separate — the effect above.
 - **Ridge lift.** The rising of the ground dotted into the wind. Climb the windward flank and the air is with you; cross the crest and it is against you. The panel on the right points at the turnpoint; the sky tells you where the air is moving.
 - **A glide polar.** `sink(v, n)` is a real curve with a minimum: 78 km/h sinks more slowly than 103, and much more per metre travelled. Best glide and the MacCready cruise speed come out of that curve rather than being typed in, and `tests/flight.test.mjs` pins both the shape of the curve and the speeds the onboarding card quotes to the model that flies.
@@ -53,7 +54,8 @@ Three tasks of increasing ambition — a ridge out and back, a valley crossing, 
 
 ## Honest limits
 
-- **The terrain is procedural, not surveyed.** The valley, the ridge, the river and the field boundaries are generated from a seed. The patchwork has parish-scale size variation, bent boundaries, hedgerows that cast, and fields with a second crop through part of themselves, because a painted square is what a landscape of ten thousand separate decisions never looks like — but it is not a map of anywhere.
+- **The terrain is procedural, not surveyed.** The valley, the ridge, the river and the field boundaries are generated from a seed. The patchwork has parish-scale size variation, bent boundaries, hedgerows that cast and thicken into hawthorns every thirty-odd metres, lanes along a third of the parish edges, and fields with a second crop through part of themselves, because a painted square is what a landscape of ten thousand separate decisions never looks like — but it is not a map of anywhere.
+- **Two things in the sky are drawn rather than modelled.** The raggedness of a cumulus base is two octaves of noise, not the vertical velocity at the base; and the cirrus veil high above the cumulus is sampled along the day's own wind and drifts with it, but nothing in the model decides how much of there is. Everything below them — base height, depth, width, lean, brightness, and the shadow each one puts on the ground two kilometres downwind — follows the convection.
 - **The aircraft is a point with a polar.** Pitch and bank are simulated with rates and load factor so that a turn costs what a turn costs, but there is no wing flex, no slipstream, no ground effect and no inertia in the controls beyond the rates that are modelled.
 - **The convection is a column model.** Thermals are discrete parcels with an explicit entrainment rate, not a turbulence field. Real air between thermals is messier than this, and the variometer is smoother for it.
 - **One wind, one sun, no forecast.** The day is fixed when it is generated. There is no front moving through, no overdevelopment to grey sky, and no evening collapse of the thermal cycle.
@@ -69,7 +71,7 @@ Everything is pinned by `flake.lock`. Open `index.html` in any browser to play i
 # all commands run inside the pinned toolchain
 nix develop
 
-node tools/build.mjs              # src/ -> index.html (71-74 KB, no network, no bundler daemons)
+node tools/build.mjs              # src/ -> index.html (~83 KB, no network, no bundler daemons)
 bash tools/check.sh               # index.html is the current build of src/, plus behaviour tests
 bash tools/check.sh --browser     # ...and the six golden frames, painted and compared
 ```
@@ -78,5 +80,5 @@ bash tools/check.sh --browser     # ...and the six golden frames, painted and co
 
 Two tools are worth knowing about:
 
-- `node tools/framefit.mjs` projects the aircraft's own wingtips through the renderer's own matrices for seven viewport shapes, and prints where they land in the picture. The camera rig is solved from the shape of the viewport rather than chosen, which is what keeps the aircraft on a phone held upright.
+- `node tools/framefit.mjs` projects the aircraft's own wingtips through the renderer's own matrices — including the field of view `framing()` picks for that shape — for eight viewport shapes, and prints where they land in the picture. The rig is solved from the shape of the viewport rather than chosen: a phone held upright is not allowed the 30° horizontal sweep a fixed 60° vertical field gives it, so the field opens until the sweep reaches 33°, and the eye rides higher in proportion so the ship and the horizon land in the same place in the picture on every screen (0.011 of a frame height across all eight).
 - `UPDATE_GOLDEN=1 node tools/capture.mjs` re-records the six frames. Look at every new or changed baseline before accepting it: a golden that recorded a regression has only made it official.

@@ -5,14 +5,15 @@
  *
  * `src/cam.js` decides the camera rig from a budget over angles; this turns that budget into the
  * numbers a person can check -- the ship's centre and both wingtips, in normalised device
- * coordinates, where +-1 is the edge of the frame. It projects with the same `perspective` and
- * `lookAt` the renderer uses, so it cannot quietly disagree with what gets painted.
+ * coordinates, where +-1 is the edge of the frame. It projects with the same `perspective` --
+ * the field of view `framing()` chooses for that shape, not a constant -- and the same `lookAt`
+ * the renderer uses, so it cannot quietly disagree with what gets painted.
  *
  * Phone held upright is 0.46, held sideways 2.16, a desktop 16:9 is 1.78, a tall Android 20:9 is
  * 0.45. Every one of them has to hold the whole aircraft with room for a bank.
  */
 import { perspective, lookAt, multiply } from '../src/mats.js';
-import { CAM_ROLL, FOVY, SPAN, framing } from '../src/cam.js';
+import { CAM_ROLL, SPAN, framing } from '../src/cam.js';
 
 const DEG = Math.PI / 180;
 const NEAR = 12;
@@ -34,7 +35,7 @@ export function frameFit(aspect, bankDeg = 0) {
   const proj = new Float32Array(16);
   const view = new Float32Array(16);
   const vp = new Float32Array(16);
-  perspective(proj, FOVY, aspect, NEAR, FAR);
+  perspective(proj, f.fovy, aspect, NEAR, FAR);
   const up = rolledFor([dx / fl, dy / fl, dz / fl], bankDeg * DEG * CAM_ROLL);
   lookAt(view, eye, aim, up);
   multiply(vp, proj, view);

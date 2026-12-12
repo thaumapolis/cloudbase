@@ -71,9 +71,18 @@ uniform vec3 uSun;
 uniform vec3 uZenith;
 uniform vec3 uHorizon;
 uniform vec3 uGround;
+uniform vec3 uWind;   // the wind the veil is stretched by: x, z, speed
+uniform float uTime;
 out vec4 frag;
 float grain(vec2 p) {
   return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(grain(i), grain(i + vec2(1.0, 0.0)), u.x),
+             mix(grain(i + vec2(0.0, 1.0)), grain(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 void main() {
   vec3 d = normalize(vDir);
@@ -86,6 +95,19 @@ void main() {
   float az = max(dot(normalize(vec2(d.x, d.z) + vec2(1e-5)), sd), 0.0);
   float low = 1.0 - pow(t, 0.55);
   col = mix(col, uHorizon * vec3(1.34, 1.11, 0.86), pow(az, 1.7) * low * 0.85);
+  // Cirrus. A thermal afternoon hardly ever gives you a sky that is a pure gradient: two or three
+  // times above the cumulus there is a veil of ice crystal dragged out along the wind, and it is
+  // the difference between a sky and a painted backdrop. The ray is put down onto a plane a
+  // hundred kilometres across -- the construction of a map projection, so a streak overhead is
+  // short and a streak at the horizon is long -- and sampled along the wind, slowly moving with it.
+  vec2 p = d.xz / max(d.y, 0.06) * 0.00004 - normalize(uWind.xy + vec2(1e-5)) * (uTime * 0.0000016);
+  vec2 wd = normalize(uWind.xy + vec2(1e-5));
+  vec2 q = vec2(dot(p, vec2(wd.y, -wd.x)) * 2.4, dot(p, wd) * 0.34);
+  float veil = vnoise(q) * 0.6 + vnoise(q * 2.7 + 5.3) * 0.3 + vnoise(q * 6.1) * 0.1;
+  veil = smoothstep(0.48, 0.76, veil)
+       * smoothstep(0.035, 0.30, d.y)
+       * (0.30 + 0.70 * smoothstep(2.0, 7.0, uWind.z));
+  col = mix(col, col * 1.46 + vec3(0.055, 0.060, 0.072), veil * 0.48);
   float s = max(dot(d, uSun), 0.0);
   // The disc, the inner glare, and the wide warm wash that makes a west-facing sky feel late.
   col += vec3(1.0, 0.86, 0.66) * (pow(s, 2200.0) * 6.0 + pow(s, 30.0) * 0.34 + pow(s, 4.0) * 0.13);
@@ -221,9 +243,11 @@ void main() {
   vec2 parishCell = floor(R / 1900.0);
   float parish = hash(parishCell);
   // How big a field is belongs to the parish, not to the map. Medieval strips of a hundred and
-  // eighty metres and post-war consolidation of three hundred and thirty sit side by side in the
-  // same view, and one number for the whole landscape is a second reason it tiles.
-  float fscale = mix(170.0, 330.0, hash(parishCell + 12.9));
+  // twenty metres and post-war consolidation of two hundred and seventy sit side by side in the
+  // same view, and one number for the whole landscape is a second reason it tiles. The upper end
+  // used to be three hundred and thirty, and at nine hundred metres over flat ground that is a
+  // diamond ninety pixels across with nothing inside it -- the near field of every phone frame.
+  float fscale = mix(120.0, 270.0, hash(parishCell + 12.9));
   vec2 cell = floor(R / fscale);
   // Where inside its own boundary a field is, in units of that field: the edge distance is what
   // the hedgerow, the headland and the shadow are all measured from.
@@ -260,9 +284,14 @@ void main() {
   float ink = hedgeCoverage(R, fscale);
   // Below about a pixel and a half of ground a hedge is no longer a hedge, it is a grey wash,
   // and letting it alias is what turned the middle distance into a screen door.
-  float near = 1.0 - smoothstep(3.0, 9.0, px);
+  float near = 1.0 - smoothstep(3.0, 7.0, px);
   ink *= near;
-  col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.55);
+  col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.46);
+  // A hedge is laid, and every thirty metres or so a hawthorn has been left to grow out of it.
+  // From nine hundred metres the difference between that and a drawn line is the whole
+  // difference between a hedge and a lattice: the same dark green, broken on a twenty-two metre
+  // scale, reads as something that was planted and neglected rather than as something stroked.
+  col = mix(col, vec3(0.098, 0.158, 0.094), ink * 0.50 * step(0.74, hash(floor(R / 34.0))));
   // A hedge is four metres up, and the sun is thirty-four degrees above the horizon, so it lays a
   // six metre shadow on the side away from the light. That is what turns a drawn outline into
   // something standing on the ground, and it is deliberately one-sided: the same dark band on both
@@ -271,6 +300,18 @@ void main() {
   float castInk = hedgeCoverage(R + vec2(castWorld.x * ca + castWorld.y * sa,
     -castWorld.x * sa + castWorld.y * ca), fscale) * near;
   col *= 1.0 - 0.24 * castInk * (1.0 - ink);
+
+  // Lanes. A parish boundary that was a droveway before it was a field edge gets a surface,
+  // about one boundary in three, and it is the only pale line in the patchwork -- which is why
+  // it is worth the four lines of shader. A landscape with no lines in it but hedges is a
+  // quilt; one with a lane cross it is a place somebody drives.
+  vec2 parishF = fract(R / 1900.0);
+  vec2 parishD = min(parishF, 1.0 - parishF) * 1900.0;
+  float laneX = (1.0 - smoothstep(2.5, 5.0 + fwidth(parishD.x), parishD.x))
+              * step(0.64, hash(parishCell + 4.1));
+  float laneY = (1.0 - smoothstep(2.5, 5.0 + fwidth(parishD.y), parishD.y))
+              * step(0.64, hash(parishCell + 9.7));
+  col = mix(col, vec3(0.430, 0.410, 0.370), max(laneX, laneY) * (1.0 - smoothstep(3.0, 8.0, px)) * 0.8);
 
   // The cultivation itself: rows twelve metres apart, running whichever way the driver started,
   // and gone before they can beat against the pixel grid.
@@ -391,7 +432,8 @@ out float vAlt;
 out float vThin;
 out float vDepth;
 out float vFog;
-out float vLump;
+out vec2 vBase;
+out float vRad;
 
 const float TAU = 6.28318531;
 
@@ -477,10 +519,14 @@ void main() {
   vAlt = clamp(p.y, 0.0, 1.0);
   vThin = iShape.z;
   vDepth = iShape.x;
-  // The cloud's own lobes, asked again at a coarser scale: this is what breaks up the floor, which
-  // otherwise comes out as a painted plate.  A real cumulus base is ragged, walled off in places
-  // and sagging in others, and the raggedness is the same weather that made the top.
-  vLump = noise3(vec3(p.x, p.y * 0.55, p.z) * 2.6 + s);
+  // The floor's raggedness is asked for per fragment rather than here (see FS_CLOUD): a sample
+  // taken at the vertices of a fan is drawn as pie slices, which is the spoke pattern this used to
+  // produce. What travels down is the point in the pile's own units, with the cloud's seed folded
+  // in so no two clouds are the same rag.
+  vBase = p.xz * 2.6 + s;
+  // How far from the middle of its own floor this point is: 0 under the heart of the cloud, 1 at
+  // the rim -- where the dome and the floor meet, so the two cannot disagree about it.
+  vRad = aSurf.z > 0.5 ? clamp(h, 0.0, 1.0) : 1.0;
   vFog = 1.0 - exp(-pow(length(vView) / uFogFar, 1.6));
   gl_Position = uVP * vec4(world, 1.0);
 }`;
@@ -493,13 +539,27 @@ in float vAlt;
 in float vThin;
 in float vDepth;
 in float vFog;
-in float vLump;
+in vec2 vBase;
+in float vRad;
 uniform vec3 uSun;
 uniform vec3 uSunTint;
 uniform vec3 uShade;
 uniform vec3 uZenith;
 uniform vec3 uHorizon;
 out vec4 frag;
+
+float hash21(vec2 q) {
+  q = fract(q * vec2(123.34, 456.21));
+  q += dot(q, q + 45.32);
+  return fract(q.x * q.y);
+}
+float n2(vec2 q) {
+  vec2 i = floor(q);
+  vec2 f = fract(q);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+             mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+}
 
 void main() {
   vec3 N = normalize(vNormal);
@@ -519,8 +579,19 @@ void main() {
   // picks up the blue of the sky beneath it, which is why a cloud base is blue-grey rather than
   // charcoal -- the first version of this floor was a uniform dark ellipse and read as a plate
   // hanging in the sky rather than as the bottom of something.
-  col *= mix(1.0, 0.84 + 0.32 * vLump, floorShade);
+  // Two scales of it, stretched, because value noise lives near its own middle: raw it spends most
+  // of its time between 0.42 and 0.58, and the modulation it was supposed to carry arrives as a
+  // difference nobody can see -- which is how a cumulus base came out as a smooth grey bowl with a
+  // crisp edge, the one thing in this sky that read as a drawn shape. Two scales because a real
+  // base is walled off in places and sagging in others, and neither one alone looks like that.
+  float rag = clamp(0.5 + (n2(vBase) * 0.65 + n2(vBase * 2.7 + 11.0) * 0.35 - 0.5) * 2.4, 0.0, 1.0);
+  col *= mix(1.0, 0.62 + 0.72 * rag, floorShade);
   col += vec3(0.035, 0.05, 0.075) * floorShade;
+  // And it is darkest under the heart of the cloud, where the light has the longest way back out.
+  // At the rim of a cumulus base the cloud is tens of metres thick rather than a thousand, and the
+  // underside lightens toward that edge -- which is what turns a grey ellipse into the bottom of a
+  // three-dimensional thing you are looking up at.
+  col += uSunTint * floorShade * smoothstep(0.30, 1.0, vRad) * 0.16;
   // The silver edge: surface turned away from the eye and towards the sun is cloud seen through its
   // whole thickness from the side at once.  It is the brightest thing in a sky, and it is what tells
   // you where the sun is when a cloud is in front of it.
@@ -841,7 +912,8 @@ export function createRenderer(canvas, heightmap) {
   if (gl === null) throw new Error('WebGL2 is not available in this browser');
 
   const sky = program(gl, VS_SKY, FS_SKY,
-    ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uGround']);
+    ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uGround',
+      'uWind', 'uTime']);
   const terrain = program(gl, VS_TERRAIN, FS_TERRAIN,
     ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uFogGround',
       'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark']);
@@ -1063,6 +1135,8 @@ export function createRenderer(canvas, heightmap) {
     gl.uniform3fv(sky.u.uZenith, SKY_ZENITH);
     gl.uniform3fv(sky.u.uHorizon, SKY_HORIZON);
     gl.uniform3fv(sky.u.uGround, SKY_GROUND);
+    gl.uniform3f(sky.u.uWind, v.wind.x, v.wind.z, Math.hypot(v.wind.x, v.wind.z));
+    gl.uniform1f(sky.u.uTime, v.time);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     // --- terrain

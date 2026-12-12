@@ -32,7 +32,7 @@
  * None of that is a tuning knob: it is the same four ingredients -- sun-warmed ground, buoyant
  * rise, entrainment, condensation -- that a pilot reads the sky with.
  */
-import { clamp, hypot2, lerp, rng } from './util.js';
+import { clamp, hypot2, rng } from './util.js';
 import { heightAt, insolation, MAP_SIZE } from './terrain.js';
 
 // Condensation level: the height a rising packet of this afternoon's air reaches while still
@@ -236,6 +236,23 @@ class Parcel {
   }
 }
 
+/**
+ * The cloud a source's column is holding up, standing where that column's axis is.
+ *
+ * Both the mature day and the frame-by-frame field need this, and the two must not disagree about
+ * what a cloud is made of: `mature` used to seed only the columns, so the very first frame of the
+ * game -- the one under the opening card -- was a clear blue sky, because clouds were otherwise
+ * born on the first step.
+ */
+function cloudOf(s) {
+  const a = s.axis(Math.min(s.top, LCL));
+  return {
+    seed: s.seed, x: a.x, z: a.z, base: LCL, top: LCL + 60, r: 90, opacity: 0, feed: 0,
+    strength: clamp(s.wAt(LCL) / 2.6, 0, 1), targetTop: s.top, targetX: a.x, targetZ: a.z,
+    owned: true, source: s,
+  };
+}
+
 export class Sky {
   /**
    * @param {number} seed        the day
@@ -250,11 +267,14 @@ export class Sky {
     this.clouds = [];
     this.time = 0;
     const r = rng(seed);
-    // Sources: sample the map on a grid, keep the patches the sun hits hardest.  Roughly one every
-    // 3 km of line.  That is what a Tuesday in England is: a pilot expects to find lift again a
-    // couple of kilometres after the last one, and the version before this (46 sources, 2.6 km
-    // apart, best-ground-first) put the airfield in a six kilometre gap, which meant the first
-    // thing a new player saw was an empty sky and nothing in it to fly to.
+    // Sources: sample the map on a grid, keep the patches the sun hits hardest.  Only a fifth of
+    // them hold a cloud at any moment -- the rest are between pulses -- so this number is the
+    // number of clouds times five, not divided by it.  Measured on this map with 64 sources: 7-20
+    // columns feeding at a time, and a nearest cloud 9-19 km away in the frame through ten minutes
+    // of flying towards it.  That is not what a Tuesday in England is.  A pilot expects to find
+    // lift again a couple of kilometres after the last one, and the version before the 64 (46
+    // sources, 2.6 km apart, best-ground-first) put the airfield in a six kilometre gap, which
+    // meant the first thing a new player saw was an empty sky and nothing in it to fly to.
     const cands = [];
     const n = new Float64Array(3);
     for (let j = 0; j < 90; j += 1) {
@@ -271,12 +291,12 @@ export class Sky {
     }
     cands.sort((a, b) => b.q - a.q);
     this.sources = [];
-    for (let i = 0; i < cands.length && this.sources.length < 64; i += 1) {
+    for (let i = 0; i < cands.length && this.sources.length < 88; i += 1) {
       const c = cands[i];
       // Keep them apart: a thermal street, not a hedge of cores.
       let far = true;
       for (const s of this.sources) {
-        if (hypot2(c.x - s.x, c.z - s.z) < 2000) { far = false; break; }
+        if (hypot2(c.x - s.x, c.z - s.z) < 1700) { far = false; break; }
       }
       if (!far) continue;
       this.sources.push(new Source(c.x, c.z, c.y, clamp(c.q, 0.3, 1), Math.floor(r() * 1e6), r));
@@ -300,7 +320,14 @@ export class Sky {
       const draw = r();
       s.active = draw < s.onFrac;
       if (s.active) {
-        const ceiling = Math.min(INVERSION - 60, s.y + 300 + 1200 * (0.35 + 0.65 * s.q));
+        // How high this patch can push its column, which is what decides how deep its cloud is.
+        // It used to be measured from the ground the patch stands on (`s.y + 300 + ...`), and since
+        // the median source here stands on 133 m of valley floor that put the ceiling *below* the
+        // condensation level at 1250 m: every cloud over the flat ground was born sixty metres deep
+        // and died that way, which is why the sky read as pebbles.  What makes a cumulus deep is
+        // the temperature excess the sun has put into the patch, and the inversion is the bill; the
+        // height it started from only decides how much of the climb is dry.
+        const ceiling = Math.min(INVERSION - 60, LCL + 150 + 780 * s.q);
         s.top = draw < 0.62 ? LCL + 60 + r() * Math.max(ceiling - LCL - 60, 120)
           : LCL - 350 + r() * 300;
         s.top = Math.max(s.top, s.y + 250);
@@ -314,6 +341,19 @@ export class Sky {
           this.parcels.push(new Parcel(ghost));
         }
       }
+    }
+    // And the clouds those columns are holding up, each one at the height its own column got to
+    // and as wide as that column -- the same arithmetic the field uses a moment later. A day that
+    // opens with an empty sky has no picture for its first two minutes, and the first two minutes
+    // are the only ones a stranger is certain to see.
+    for (const s of this.sources) {
+      if (!s.active || s.top < LCL) continue;
+      const c = cloudOf(s);
+      const depth = Math.max(s.top - c.base, 60);
+      c.top = s.top;
+      c.r = Math.min(s.radiusAt(s.top), 1.4 * depth);
+      c.opacity = clamp(0.34 + 0.42 * c.strength + 0.3 * clamp(depth / 800, 0, 1), 0, 1);
+      this.clouds.push(c);
     }
   }
 
@@ -346,11 +386,7 @@ export class Sky {
       const strength = clamp(s.wAt(LCL) / 2.6, 0, 1);
       let c = this.clouds.find((x) => x.seed === s.seed && x.owned);
       if (c === undefined) {
-        c = {
-          seed: s.seed, x: a.x, z: a.z, base: LCL, top: LCL + 60, r: 90, opacity: 0, feed: 0,
-          strength, targetTop: s.top, targetX: a.x, targetZ: a.z, aspect: 1, owned: true,
-          source: s,
-        };
+        c = cloudOf(s);
         this.clouds.push(c);
       }
       c.feed = 1;
@@ -359,12 +395,6 @@ export class Sky {
       c.targetTop = s.top;
       c.targetX = a.x;
       c.targetZ = a.z;
-      // Width follows depth, and the ratio is the day's own report: a weak source spreads out
-      // under the damp layer and makes cumulus humilis -- wide, flat, and worth a circuit -- and a
-      // strong one keeps climbing and makes cumulus congestus, nearly as tall as it is wide.  Both
-      // come from the same column; width as a function of the climb rate alone, which is what this
-      // line used to be, gave a 2 km lens 200 m thick, and nobody flies to a lens.
-      c.aspect = lerp(1.0, 0.62, strength);
     }
 
     for (const c of this.clouds) {
@@ -385,13 +415,29 @@ export class Sky {
       c.opacity += (want - c.opacity) * Math.min(1, dt * (want > c.opacity ? 0.5 : 0.02));
       const topWant = fed ? Math.max(c.base + 80, c.targetTop) : c.base + 90;
       c.top += (topWant - c.top) * Math.min(1, dt * (fed ? 0.4 : 0.04));
-      // A cut-off cloud goes relatively flatter as it shrinks, and keeps its proportions while it
-      // does.  Letting the width hold its own value while the height fell back to the base produced
-      // a two kilometre raft with an aspect of ten, which is a sheet of stratus; this sky already
-      // has one of those, along the horizon, and it is called haze.
-      if (!fed) c.aspect = Math.min(1.2, c.aspect + dt * 0.012);
-      const rWant = clamp(Math.max(c.top - c.base, 50) * c.aspect, 50, 800);
+      // How wide the pile is.  A cloud is the top of a column, so its width is the column's width
+      // at the height the cloud has reached -- `r0 + ENTRAIN x depth`, 370-520 m at the ground and
+      // 590-740 m by the condensation level -- which is why a cloud over a working patch is broad
+      // and one over a tired patch is not.  Depth on its own cannot carry the width: the same 300 m
+      // of cloud is a 900 m humilis and a turret, and the ratio is bounded at 2.8 across to depth
+      // because past that it stops being a cumulus and becomes the stratus sheet this sky already
+      // draws along the horizon and calls haze.  Measured before this change, a median fed cloud
+      // was 300 m deep and 360 m across, so nine kilometres out it covered 2.4 degrees of sky --
+      // which is the whole reason the sky read as empty at any distance.
+      const depth = Math.max(c.top - c.base, 60);
+      const column = c.source.radiusAt(c.top);
+      const rWant = fed ? clamp(Math.min(column, 1.4 * depth), 60, 1500)
+        // Cut off, the pile stops being fed from below and spreads instead: it holds the width it
+        // had and thins upward while the opacity goes.  Shrinking it with the height turned a dying
+        // cloud into a marble; holding the width turns it into a wisp, which is what is actually
+        // left over a patch that has stopped letting go.
+        : Math.max(c.r, Math.min(column, 2.2 * depth));
       c.r += (rWant - c.r) * Math.min(1, dt * 0.25);
+      // The width chases its target and the depth chases the column, and when a patch lets go
+      // mid-climb the depth gets there first -- which left a cloud 80 m deep on a 300 m body, a
+      // fed cloud drawn as a lens. A cloud whose column is still pushing is never flatter than
+      // that, so the cap is applied to what is drawn rather than only to what is aimed at.
+      if (fed) c.r = Math.min(c.r, 1.4 * depth);
       if (!fed && c.opacity < 0.02) c.dead = true;
     }
     this.clouds = this.clouds.filter((c) => !c.dead);

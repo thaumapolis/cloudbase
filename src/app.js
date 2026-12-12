@@ -15,7 +15,7 @@
  * to teach it is to say, in plain words, what the variometer has just told you.
  */
 import { generateHeightmap, heightAt, FIELD } from './terrain.js';
-import { Sky, LCL, SUBSIDENCE } from './sky.js';
+import { Sky, LCL, SUBSIDENCE, windAt } from './sky.js';
 import { Glider, cruise } from './glider.js';
 import { createRenderer, SUN } from './render.js';
 import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
@@ -391,6 +391,9 @@ function renderFrame() {
     time: world.time,
     sun: SUN,
     sky: world.sky,
+    // The sky's own weather, for the one thing the sky shader cannot derive: which way the ice at
+    // nine kilometres is being pulled. Same wind the cumulus lean by, a thousand metres higher.
+    wind: windAt(LCL + 1000),
     glider: { x: g.x, y: g.alt, z: g.z, heading: g.heading, gamma: g.gamma, bank: g.bank },
     markers,
   });
@@ -505,8 +508,9 @@ window.cloudbase = {
           distance: Math.round(Math.hypot(c.x - world.glider.x, c.z - world.glider.z)) });
       }
     }
+    seen.sort((a, b) => a.distance - b.distance);
     return { clouds: world.sky.clouds.length, parcels: world.sky.parcels.length, inFrame: seen.length,
-      sample: seen.slice(0, 6) };
+      nearest: seen[0]?.distance ?? null, sample: seen.slice(0, 8) };
   },
   /**
    * Where the aircraft itself landed on the screen, in device coordinates.

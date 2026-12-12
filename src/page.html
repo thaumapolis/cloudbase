@@ -146,8 +146,19 @@
     #bearing span { font-size: 16px; }
     #hint { display: none; }
     #caption { font-size: 13px; max-width: 94vw; bottom: max(10px, env(safe-area-inset-bottom)); }
-    #cards { align-items: flex-end; padding: 8px; }
-    .card { max-height: calc(100vh - 104px); }
+    /* A phone held upright shows prose over a dimmed nothing: the card ran to 60 per cent of the
+       screen and the scrim went to 0.82 across the whole frame, so the first picture on a phone
+       was words, and the sky -- the thing the game is about -- was not in it. The card keeps two
+       thirds, the scrim keeps the bottom two thirds, and what is left above them is world. */
+    #cards { align-items: flex-end; padding: 8px;
+      background: linear-gradient(to bottom, rgba(8,12,18,0) 0%, rgba(8,12,18,0.05) 40%,
+        rgba(8,12,18,0.52) 62%, rgba(8,12,18,0.92) 82%); }
+    /* And it stops below the horizon. At 64vh the card's top edge sat at 36 per cent of the
+       screen and the horizon at 46 per cent, so the first picture on a phone was prose with a
+       strip of empty blue over it, and the row of cumulus that the whole day is about was behind
+       the paper. The copy is short enough to fit at 44vh, which leaves the horizon line, and the
+       cloud street standing on it, in the frame the player opens the game to. */
+    .card { max-height: min(44vh, calc(100vh - 104px)); }
     .wide { display: none; }
     .narrow { display: inline; }
   }
@@ -218,15 +229,11 @@
     <div class="kicker">Cloudbase</div>
     <h1>You have 900 metres and no engine.</h1>
     <div class="body">
-    <p>You are flying a sailplane over the valley in the middle of the afternoon. The sun has been
-      warming the south-facing slopes all day, and the air over those slopes is coming off the
-      ground in columns &mdash; thermals. They rise, they widen, and where they reach the damp
-      layer the water appears: <b>every cloud is the top of a column of rising air</b>.</p>
-    <p>The wind is up there too, and it shears the columns over, so a cloud leans downwind of the
-      lift that built it &mdash; nearly two kilometres at cloudbase today. Aim at the ground under
-      the <i>upwind</i> edge of the cloud, not at its middle.</p>
-    <p>Sink at about 1&nbsp;metre a second and you have twenty minutes of flying. Find a column,
-      circle in it, and you can cross the county and be home for tea.</p>
+    <p>You are in a sailplane with no engine, nine hundred metres up, over ground the sun has
+      been warming all afternoon. Air comes off it in columns &mdash; thermals &mdash; and where
+      they reach the damp layer the water appears: <b>every cloud is the top of a column of rising
+      air</b>. The wind leans those columns downwind, so aim at the ground under a cloud's
+      <i>upwind</i> edge, not at its middle.</p>
     </div>
     <div class="foot"><button data-next="1">Keep going</button><div class="dots"><i class="on"></i><i></i><i></i></div></div>
   </div>
@@ -240,8 +247,9 @@
       <dt>&#8593;</dt><dd>on the right: which way to turn to point at the turnpoint, and how far it is.</dd>
       <dt>m/s</dt><dd>the variometer: how the air is moving vertically, amber climbing, blue sinking. It is the only instrument that tells you where the lift is.</dd>
     </dl>
-    <p>The panel on the right says how far the next turnpoint is and whether you can reach it from
-      the height you have. When it turns salmon and says <i>short by</i>, you are going to land in a
+    <p>Sinking a metre a second spends nine hundred metres in a quarter of an hour, so the day is
+      a race between that and the next column. The panel on the right says how far the next
+      turnpoint is and whether you can reach it from the height you have. When it turns salmon and says <i>short by</i>, you are going to land in a
       field &mdash; which is not fatal, but it is the end of the day.</p>
     </div>
     <div class="foot"><button data-next="2">Next</button><div class="dots"><i></i><i class="on"></i><i></i></div></div>
