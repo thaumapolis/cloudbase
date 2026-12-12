@@ -20,6 +20,7 @@ import { Glider, cruise } from './glider.js';
 import { createRenderer, SUN } from './render.js';
 import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
 import { clamp, wrapAngle } from './util.js';
+import { CAM_ROLL, framing, rolledUp } from './cam.js';
 
 const SIM_DT = 1 / 60;
 const DAY_SEED = 20261211;
@@ -73,28 +74,21 @@ export function launch(day) {
 }
 
 // --- camera -------------------------------------------------------------
-const cam = { x: 0, y: 0, z: 0, cx: 0, cy: 0, cz: 0, psi: 0, roll: 0, ready: false };
-/**
- * Where the eye hangs: behind the ship, off to its left, a little above.
- *
- * Dead astern is the one place you cannot see a sailplane. The wing is a plate, and from directly
- * behind it is a hairline across the frame however carefully it is modelled -- which is what every
- * banked screenshot of this project looked like until somebody cropped one and measured it. Off to
- * one side you get what a chase plane gives you: span, fuselage, canopy, and a wingtip against the
- * landscape you are turning across. The left because the sun is over there, so the aircraft shows
- * you its lit side.
- */
-const CAM_BACK = 30;
-const CAM_SIDE = 16;
-const CAM_RISE = 8.5;
-const CAM_ROLL = 0.72;
+// The rig -- how far back, how far to the side, where the camera aims -- is `cam.js`'s, because it
+// is solved from the shape of the viewport rather than chosen, and `src/cam.js` carries the
+// derivation. What lives here is the lag: the eye chases the heading, and the frame chases the
+// bank.
+const cam = {
+  x: 0, y: 0, z: 0, cx: 0, cy: 0, cz: 0, psi: 0, roll: 0, ready: false, aspect: 16 / 9,
+};
 
-/** The eye's berth for the current smoothed heading. */
+/** The eye's berth for the current smoothed heading, to the left so the sun lights the flank. */
 function camAnchor(g) {
-  const f = [Math.cos(cam.psi), 0, Math.sin(cam.psi)];
-  const left = [Math.sin(cam.psi), 0, -Math.cos(cam.psi)];
-  return [g.x - f[0] * CAM_BACK + left[0] * CAM_SIDE, g.alt + CAM_RISE,
-    g.z - f[2] * CAM_BACK + left[2] * CAM_SIDE];
+  const rig = framing(cam.aspect);
+  const cos = Math.cos(cam.psi);
+  const sin = Math.sin(cam.psi);
+  return [g.x - cos * rig.back + sin * rig.side, g.alt + rig.rise,
+    g.z - sin * rig.back - cos * rig.side];
 }
 
 function camInit() {
@@ -132,32 +126,23 @@ function camStep(dt) {
 
 function camView() {
   const g = world.glider;
-  const fx = Math.cos(g.heading);
-  const fz = Math.sin(g.heading);
-  // Ahead of the ship rather than at it, so there is sky to fly into in the frame; and because the
-  // eye sits to the left, the ship lands right of centre instead of sliding about the picture.
-  const cx = g.x + fx * 45;
-  const cy = g.alt + 5;
-  const cz = g.z + fz * 45;
+  const rig = framing(cam.aspect);
+  // Ahead of the ship rather than at it, so there is sky to fly into in the frame. How far ahead
+  // is the framing's one free parameter: `cam.js` spends it on putting the ship at a fixed
+  // fraction across the picture, which is why the ship neither slides off a portrait screen nor
+  // crowds the middle of a wide one.
+  const cx = g.x + Math.cos(g.heading) * rig.ahead;
+  const cy = g.alt + rig.aimRise;
+  const cz = g.z + Math.sin(g.heading) * rig.ahead;
   cam.cx = cx; cam.cy = cy; cam.cz = cz;
-  // Roll about the line of sight. The frame used to be handed `up = [sin(roll), cos(roll), 0]`,
-  // which is a roll about the world z axis: a look-at basis throws away the part of `up` that
-  // lies along the view direction, so flying along x the picture never banked at all and only
-  // headings near z tilted. Build the level basis, then turn its up axis about the forward axis.
   const dx = cx - cam.x;
   const dy = cy - cam.y;
   const dz = cz - cam.z;
   const fl = Math.hypot(dx, dy, dz) || 1;
-  const f = [dx / fl, dy / fl, dz / fl];
-  const r = [f[2], 0, -f[0]];                       // up_world x f, as render.js builds it
-  const rl = Math.hypot(r[0], r[2]) || 1;
-  r[0] /= rl;
-  r[2] /= rl;
-  const u = [f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]];
-  const cc = Math.cos(cam.roll);
-  const ss = Math.sin(cam.roll);
-  const up = [u[0] * cc + r[0] * ss, u[1] * cc + r[1] * ss, u[2] * cc + r[2] * ss];
-  return { eye: [cam.x, cam.y, cam.z], center: [cx, cy, cz], up, fovy: 1.05 };
+  return {
+    eye: [cam.x, cam.y, cam.z], center: [cx, cy, cz],
+    up: rolledUp([dx / fl, dy / fl, dz / fl], cam.roll), fovy: rig.fovy,
+  };
 }
 
 // --- the model ----------------------------------------------------------
@@ -368,6 +353,7 @@ function frame(now) {
       accumulator -= SIM_DT;
     }
   }
+  cam.aspect = window.innerWidth / Math.max(1, window.innerHeight);
   camStep(dt);
   renderer.resize(window.innerWidth, window.innerHeight, 2);
   renderFrame();
