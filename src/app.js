@@ -252,7 +252,8 @@ function hud() {
     ? `${Math.round(need)} m to spare`
     : `short by ${Math.round(-need)} m — find lift`;
   dom.need.style.color = need > 0 ? 'var(--cream)' : '#ff9a72';
-  dom.stf.textContent = `fly ${Math.round(crs.v * 3.6)} km/h`;
+  dom.stf.textContent = `fly ${Math.round(crs.v * 3.6)}`;
+  dom.day.textContent = world.day + 1;
 }
 
 /** Headwind component toward a mark, m/s. Positive is into the wind. */
@@ -327,10 +328,14 @@ function pointerEnd(ev) {
 function showCard(which) {
   for (const k of ['0', '1', '2', 'over']) dom[`card${k}`].hidden = k !== String(which);
   dom.cards.hidden = false;
+  // While a card is up it is saying what the caption pill says, and its button sits where the
+  // control words sit, so both of those go quiet.
+  document.body.classList.add('briefing');
 }
 
 function hideCards() {
   dom.cards.hidden = true;
+  document.body.classList.remove('briefing');
   world.handsOff = false;
 }
 
@@ -393,8 +398,9 @@ function fatal(message) {
 }
 
 function main() {
-  for (const n of ['world', 'alt', 'spd', 'vz', 'varioFill', 'markDist', 'markName', 'need', 'caption',
-    'pad', 'knob', 'bearing', 'cards', 'hintDay', 'overKicker', 'overTitle', 'overLine', 'overScore']) {
+  for (const n of ['world', 'alt', 'spd', 'vz', 'day', 'varioFill', 'markDist', 'markName', 'need',
+    'caption', 'pad', 'knob', 'bearing', 'cards', 'hint', 'overKicker', 'overTitle', 'overLine',
+    'overScore']) {
     dom[n] = id(n);
   }
   for (const k of ['0', '1', '2', 'over']) dom[`card${k}`] = id(`card-${k}`);
@@ -408,7 +414,10 @@ function main() {
     return;
   }
   launch(0);
-  dom.hintDay.textContent = `day ${world.day + 1}`;
+  // The one line of control help. What a person has to press depends on what they are holding, and
+  // on a phone "arrow keys" is a sentence about somebody else's device.
+  dom.hint.textContent = window.matchMedia('(pointer: coarse)').matches
+    ? 'drag anywhere to fly' : 'arrow keys to fly';
 
   document.addEventListener('keydown', (e) => {
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();

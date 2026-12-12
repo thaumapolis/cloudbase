@@ -63,6 +63,9 @@
     opacity: 0; transition: opacity 0.4s;
   }
   #caption.show { opacity: 1; }
+  /* While a card is up it is saying the same kind of thing the caption pill says, and its button
+     sits exactly where the control words sit. Both go. */
+  body.briefing #caption, body.briefing #hint { opacity: 0; }
 
   /* The stick: a pad you can find without looking for it. */
   #pad {
@@ -77,7 +80,10 @@
   }
   #hint {
     position: absolute; bottom: max(16px, env(safe-area-inset-bottom)); right: max(14px, env(safe-area-inset-right));
-    font-size: 11px; letter-spacing: 0.08em; opacity: 0.55; text-align: right;
+    font-size: 11px; letter-spacing: 0.08em; opacity: 0.75; text-align: right;
+    /* The hint sits over whatever the ground happens to be -- bright stubble at four o'clock
+       swallows 55 per cent opacity cream. A dark edge is what keeps it legible on both. */
+    text-shadow: 0 1px 2px rgba(8, 12, 18, 0.85), 0 0 6px rgba(8, 12, 18, 0.5);
   }
 
   /* Cards */
@@ -89,9 +95,17 @@
   .card[hidden] { display: none; }
   .card {
     max-width: 620px; width: 100%; max-height: 92vh; display: flex; flex-direction: column;
+    overflow: hidden;
     background: rgba(14,18,24,0.94); border: 1px solid rgba(244,239,228,0.24);
     border-radius: 16px; padding: 22px 24px 18px;
   }
+  /* The prose scrolls and the button does not. In landscape on a phone the first card is more
+     than twice the height available, and before this the card simply grew past the bottom of the
+     screen with its button out of reach -- there was no way to start the game. `touch-action` has
+     to be reopened here as well: the body turns it off so a drag on the sky steers, and inside
+     such a page a scroll region cannot be scrolled by a finger unless it asks for it. */
+  .card .body { overflow-y: auto; min-height: 0; touch-action: pan-y; margin-right: -10px;
+    padding-right: 10px; }
   .card h1 { margin: 0 0 6px; font: 700 30px/1.1 "DejaVu Serif", Georgia, serif; letter-spacing: -0.4px; }
   .card h2 { margin: 0 0 10px; font: 700 22px/1.15 "DejaVu Serif", Georgia, serif; }
   .card .kicker { font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; opacity: 0.6; margin-bottom: 12px; }
@@ -112,6 +126,31 @@
   .score { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; font-size: 15px; margin: 0 0 14px; }
   .score b { font-family: "DejaVu Sans Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
 
+  .narrow { display: none; }
+
+  /* A phone held upright is 390 px across, and the two top-corner panels used to grow towards
+     each other until the turnpoint panel sat on top of the airspeed and the variometer: two of the
+     three numbers a glider is flown by, hidden behind a third. On a narrow screen the instruments
+     take the whole width as a bar, with the labels that fit, and the leg information drops in
+     below it. The day counter moves into the bar for the same reason -- the hint line under the
+     cards was the only place it lived, and that is the first thing a phone screen runs out of. */
+  @media (max-width: 560px) {
+    #instruments { left: 8px; right: 8px; padding: 7px 11px 8px; }
+    .readout { gap: 10px; justify-content: space-between; }
+    .gauge b { font-size: 22px; }
+    .gauge span { font-size: 9px; letter-spacing: 0.07em; white-space: nowrap; }
+    #varioBar { width: 100%; }
+    #task { top: calc(max(12px, env(safe-area-inset-top)) + 76px); padding: 7px 11px; }
+    #task b { font-size: 16px; }
+    #bearing { width: 28px; height: 28px; flex-basis: 28px; }
+    #bearing span { font-size: 16px; }
+    #hint { display: none; }
+    #caption { font-size: 13px; max-width: 94vw; bottom: max(10px, env(safe-area-inset-bottom)); }
+    #cards { align-items: flex-end; padding: 8px; }
+    .card { max-height: calc(100vh - 104px); }
+    .wide { display: none; }
+    .narrow { display: inline; }
+  }
   @media (max-width: 720px) {
     .gauge b { font-size: 23px; }
     .readout { gap: 13px; }
@@ -120,7 +159,17 @@
     .card p { font-size: 14px; }
     #task b { font-size: 17px; }
   }
+  @media (pointer: coarse) {
+    [data-row="drag"] { order: -1; }
+  }
   @media (max-height: 460px) {
+    .card { padding: 14px 16px 12px; border-radius: 12px; }
+    .card h1 { font-size: 21px; margin-bottom: 4px; }
+    .card h2 { font-size: 18px; margin-bottom: 6px; }
+    .card .kicker { margin-bottom: 6px; }
+    .card p { font-size: 13px; margin-bottom: 8px; }
+    .card dl { gap: 4px 12px; font-size: 12.5px; margin-bottom: 8px; }
+    .card button { padding: 11px 20px; font-size: 15px; }
     #instruments { padding: 6px 10px; }
     .gauge b { font-size: 20px; }
     .gauge span { font-size: 9px; }
@@ -134,9 +183,12 @@
 <div class="hud" id="hud">
   <div class="panel" id="instruments">
     <div class="readout">
-      <div class="gauge"><b id="alt">0</b><span>metres above ground</span></div>
+      <div class="gauge"><b id="alt">0</b><span class="wide">metres above ground</span><span
+        class="narrow">alt</span></div>
       <div class="gauge"><b id="spd">0</b><span>km/h <i id="stf"></i></span></div>
-      <div class="gauge"><b id="vz">+0.0</b><span>variometer m/s</span></div>
+      <div class="gauge"><b id="vz">+0.0</b><span class="wide">variometer m/s</span><span
+        class="narrow">m/s</span></div>
+      <div class="gauge"><b id="day">1</b><span>day</span></div>
     </div>
     <div id="varioBar"><div id="varioFill"></div></div>
   </div>
@@ -152,14 +204,15 @@
   </div>
   <div id="pad"><div id="knob"></div></div>
   <div id="caption"></div>
-  <div id="hint">arrow keys or drag &middot; <span id="hintDay"></span></div>
+  <div id="hint">arrow keys or drag</div>
 </div>
 
 <div id="cards">
   <div class="card" id="card-0">
     <div class="kicker">Cloudbase</div>
     <h1>You have 900 metres and no engine.</h1>
-    <p>You are flying a sailplane over the valley at four in the afternoon. The sun has been
+    <div class="body">
+    <p>You are flying a sailplane over the valley in the middle of the afternoon. The sun has been
       warming the south-facing slopes all day, and the air over those slopes is coming off the
       ground in columns &mdash; thermals. They rise, they widen, and where they reach the damp
       layer the water appears: <b>every cloud is the top of a column of rising air</b>.</p>
@@ -168,39 +221,46 @@
       the <i>upwind</i> edge of the cloud, not at its middle.</p>
     <p>Sink at about 1&nbsp;metre a second and you have twenty minutes of flying. Find a column,
       circle in it, and you can cross the county and be home for tea.</p>
+    </div>
     <div class="foot"><button data-next="1">Keep going</button><div class="dots"><i class="on"></i><i></i><i></i></div></div>
   </div>
   <div class="card" id="card-1" hidden>
     <div class="kicker">The instruments</div>
     <h2>Three numbers, and the sky.</h2>
+    <div class="body">
     <dl>
       <dt>ALT</dt><dd>height over the ground. When it reaches zero, so do you.</dd>
       <dt>km/h</dt><dd>the speed the wing feels. 103 is the fastest ground for the height it costs; 78 is as slow as it flies and 180 as fast as you should.</dd>
       <dt>&#8593;</dt><dd>on the right: which way to turn to point at the turnpoint, and how far it is.</dd>
-      <dt>VARIO</dt><dd>how the air is moving vertically: amber climbing, blue sinking. It is the only instrument that tells you where the lift is.</dd>
+      <dt>m/s</dt><dd>the variometer: how the air is moving vertically, amber climbing, blue sinking. It is the only instrument that tells you where the lift is.</dd>
     </dl>
     <p>The panel on the right says how far the next turnpoint is and how much height you need to
       reach it. If that number goes negative you are going to land in a field &mdash; which is not
       fatal, but it is the end of the day.</p>
+    </div>
     <div class="foot"><button data-next="2">Next</button><div class="dots"><i></i><i class="on"></i><i></i></div></div>
   </div>
   <div class="card" id="card-2" hidden>
     <div class="kicker">The controls</div>
     <h2>The stick, and where to point it.</h2>
+    <div class="body">
     <dl>
       <dt>&larr; &rarr;</dt><dd>roll. Bank to turn; a steep turn is how you stay inside a narrow column.</dd>
       <dt>&uarr; &darr;</dt><dd>elevator, which selects a <i>speed</i> rather than a direction: back stick for 78 km/h, forward for 180. The height each one costs is the game.</dd>
-      <dt>drag</dt><dd>on a phone: press anywhere and drag. Left and right rolls, up and back pitches.</dd>
+      <dt data-row="drag">drag</dt><dd data-row="drag">on a phone: press anywhere and drag. Left and right rolls, up and back pitches.</dd>
     </dl>
     <p>Fly at about 100&nbsp;km/h between the clouds and slow down to 80 when the variometer goes
       amber. The faster you fly the less time you spend in sink &mdash; and the more height it costs.</p>
+    </div>
     <div class="foot"><button data-fly>Launch</button><div class="dots"><i></i><i></i><i class="on"></i></div></div>
   </div>
   <div class="card" id="card-over" hidden>
     <div class="kicker" id="overKicker">On the ground</div>
     <h2 id="overTitle">You put it down.</h2>
+    <div class="body">
     <p id="overLine"></p>
     <div class="score" id="overScore"></div>
+    </div>
     <div class="foot"><button data-fly>Fly again</button></div>
   </div>
 </div>
