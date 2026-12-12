@@ -237,7 +237,11 @@ float hedgeCoverage(vec2 q, float fscale) {
   vec2 cell = floor(q / fscale);
   vec2 f = fract(q / fscale);
   float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
-  float halfw = mix(0.012, 0.032, hash(cell + 3.1));
+  // In units of the field, because the field is what varies: on a 200 m field this is 1.6 to 4 m
+  // either side of the boundary line, which is the hedge a farmer actually lays. It used to run to
+  // 0.032 -- up to 14 m either side, and at a hundred and eighty metres the map was a grid of dark
+  // channels wide enough to be lanes, which is what made the patchwork read as painted tiles.
+  float halfw = mix(0.008, 0.020, hash(cell + 3.1));
   return (1.0 - smoothstep(halfw * 0.6, halfw * 1.7 + fwidth(edge), edge))
        * step(0.17, hash(cell.yx + 7.3));
 }
@@ -283,7 +287,7 @@ void main() {
   vec3 col = crop(hash(cell));
   // Every field in the parish is a bit the same colour, which is what a landscape of ten
   // thousand small decisions by ten thousand tenants actually looks like.
-  col = mix(col, crop(hash(floor(R / 1900.0))), 0.62);
+  col = mix(col, crop(hash(floor(R / 1900.0))), 0.50);
   col = mix(col, vec3(0.255, 0.315, 0.200), step(0.78, parish) * 0.6);
   col = mix(col, vec3(0.500, 0.465, 0.355), step(parish, 0.10) * 0.5);
   // Soil, dryness and the wet corner at the bottom of each field, on a scale of eighty metres, and
@@ -311,7 +315,7 @@ void main() {
   float ink = hedgeCoverage(R, fscale);
   // Below about a pixel and a half of ground a hedge is no longer a hedge, it is a grey wash,
   // and letting it alias is what turned the middle distance into a screen door.
-  float near = 1.0 - smoothstep(3.0, 7.0, px);
+  float near = 1.0 - smoothstep(4.0, 9.0, px);
   ink *= near;
   col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.46);
   // A hedge is laid, and every thirty metres or so a hawthorn has been left to grow out of it.
@@ -344,7 +348,7 @@ void main() {
   // and gone before they can beat against the pixel grid.
   float rdirA = hash(cell + 1.7) * 3.14159;
   vec2 rdir = vec2(cos(rdirA), sin(rdirA));
-  col *= 1.0 - 0.05 * (1.0 - smoothstep(1.0, 6.0, px))
+  col *= 1.0 - 0.11 * (1.0 - smoothstep(0.6, 3.0, px))
              * (0.5 + 0.5 * sin(dot(R, rdir) * 0.5061));
 
   // Past a few hundred metres of ground per pixel a field is smaller than a pixel.  What reaches
