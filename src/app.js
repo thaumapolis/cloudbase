@@ -248,10 +248,14 @@ function hud() {
   const rel = Math.atan2(mark.z - g.z, mark.x - g.x) - g.heading;
   dom.bearing.style.transform = `rotate(${((rel * 180) / Math.PI).toFixed(1)}deg)`;
   dom.markName.textContent = world.task.done ? 'task complete' : mark.label;
+  // The glide computer says how much height the leg *costs* over what is in hand, so positive is
+  // the bad news. This was read the other way round -- straight from its own docstring, which
+  // disagreed with its formula -- and the opening frame, holding 946 m for a leg that costs 385,
+  // told every player who ever opened the game that they were 561 m short of the first turnpoint.
   dom.need.textContent = need > 0
-    ? `${Math.round(need)} m to spare`
-    : `short by ${Math.round(-need)} m — find lift`;
-  dom.need.style.color = need > 0 ? 'var(--cream)' : '#ff9a72';
+    ? `short by ${Math.round(need)} m — find lift`
+    : `${Math.round(-need)} m to spare`;
+  dom.need.style.color = need > 0 ? '#ff9a72' : 'var(--cream)';
   dom.stf.textContent = `fly ${Math.round(crs.v * 3.6)}`;
   dom.day.textContent = world.day + 1;
 }

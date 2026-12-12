@@ -78,12 +78,16 @@ export function advance(task, x, z) {
 }
 
 /**
- * Height you need to reach the active mark from here, in metres.
+ * Height you still need in order to reach the active mark from here, in metres.
  *
  * This is the glide computer, and it is the readout the whole game turns on: the cost per metre
  * comes out of the MacCready solution for the speed you should be flying, given the climb rate
- * the sky is offering and the headwind on the leg. Positive means you have the height; negative
- * means you owe it, and the only answer to that is lift.
+ * the sky is offering and the headwind on the leg.
+ *
+ * Positive is the debt: this height will not reach the mark, and the only answer is lift.
+ * Negative is the surplus. The formula has always said so; the sentence under it said the
+ * opposite, and the panel believed the sentence -- so the opening frame told every player who ever
+ * opened this game that they were 561 m short of the first turnpoint while holding 561 m in hand.
  */
 export function heightNeeded(glider, mark, markGroundAlt, crs) {
   const d = distanceTo(glider.x, glider.z, mark);
