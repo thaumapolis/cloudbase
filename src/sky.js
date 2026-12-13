@@ -442,7 +442,6 @@ export class Sky {
       // paper's, and the direction is what the frame needs: a remnant has to leave the level it was
       // born on, because that level is where the clouds still being made live.
       if (!fed) c.base = Math.min(c.base + 0.6 * dt, c.top - 60);
-      if (!fed) c.base = Math.min(c.base + 0.6 * dt, c.top - 60);
       // How wide the pile is.  A cloud is the top of a column, so its width is the column's width
       // at the height the cloud has reached -- `r0 + ENTRAIN x depth`, 370-520 m at the ground and
       // 590-740 m by the condensation level -- which is why a cloud over a working patch is broad
