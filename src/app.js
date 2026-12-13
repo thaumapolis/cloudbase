@@ -16,7 +16,7 @@
  */
 import { generateHeightmap, heightAt, FIELD } from './terrain.js';
 import { Sky, LCL, SUBSIDENCE, windAt } from './sky.js';
-import { Glider, cruise, densityRatio } from './glider.js';
+import { Glider, cruise, densityRatio, sink } from './glider.js';
 import { createRenderer, SUN } from './render.js';
 import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
 import { clamp, wrapAngle } from './util.js';
@@ -42,6 +42,9 @@ export const world = {
   captionUntil: 0,
   landed: null,
   stats: { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 },
+  // Seconds spent losing height inside rising air, and when that was last said out loud. Both belong
+  // to one teaching moment; neither is a score.
+  turnTrap: 0, turnTrapSaid: null,
 };
 
 const id = (n) => document.getElementById(n);
@@ -74,6 +77,8 @@ export function launch(day) {
   world.expectedClimb = 1.6;
   world.recentLift = 0;
   world.stats = { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 };
+  world.turnTrap = 0;
+  world.turnTrapSaid = null;
   camInit();
   say('Nine hundred metres and no engine. The ridge is ahead: high ground, and the air coming up off it.', 7);
 }
@@ -178,6 +183,19 @@ function step(dt) {
       else say(`${hit.label}. Task complete.`, 6);
     }
     if (g.agl < 120 && world.time > 6) say('Low. Whatever is under you is what you land on.', 3);
+
+    // The trap every new pilot falls into, and the reason the variometer is the instrument most
+    // likely to lie to them: the air is coming up, so they believe they are climbing, while the turn
+    // they are flying to hold it costs more than the air is paying. Only the altimeter says what the
+    // aircraft is doing, and the difference between the two is the bank -- so the price is quoted
+    // from the polar at this speed and this load factor, rather than typed into the sentence.
+    const sinking = g.wAir > 0.35 && g.climbRate + g.wAir < -0.1 && Math.abs(g.bankDeg) > 22;
+    world.turnTrap = sinking ? world.turnTrap + dt : 0;
+    if (world.turnTrap > 12 && (world.turnTrapSaid === null || world.time - world.turnTrapSaid > 150)) {
+      world.turnTrapSaid = world.time;
+      say(`The air is coming up ${g.wAir.toFixed(1)} and you are still going down. This turn costs `
+        + `${sink(g.v, Math.max(g.n, 1)).toFixed(1)} m/s: fly it flatter, or find more than that.`, 8);
+    }
   }
   lastMarkIndex = world.task.index;
 
@@ -567,6 +585,9 @@ window.cloudbase = {
       stick: { ...stickNow() },
       // The panel's own three numbers, so an outside pilot steers by the same instruments a person reads.
       ...instruments(),
+      // What the altimeter is doing, as opposed to the variometer: the air's rise plus the aircraft's
+      // sink through it. The number a pilot reads to decide whether a turn is worth holding.
+      net: g.climbRate + g.wAir,
       heading: g.heading, n: g.n, clouds: world.sky.clouds.length, parcels: world.sky.parcels.length,
       cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
       taskIndex: world.task.index, taskDone: world.task.done, landed: g.landed,
