@@ -59,6 +59,13 @@ assert.equal(advance(task, home.x + MARK_RADIUS - 1, home.z).kind, 'goal');
 assert.equal(task.done, true);
 assert.equal(advance(task, home.x, home.z), null, 'a finished task cannot be scored again');
 
+// A position that is not a number is not a crossing. This is the bug the scripted pilot found: the
+// panel handed it a NaN speed-to-fly, the aircraft went NaN, and because `NaN > MARK_RADIUS` is
+// false every cylinder in the day was rounded in one step -- 16.1 km, three marks, "task complete".
+const blind = taskOfDay(0, sky.sources, height);
+assert.equal(advance(blind, NaN, NaN), null, 'a position of NaN rounded the first cylinder');
+assert.equal(blind.index, 1, 'a task cannot advance on a position that measures nothing');
+
 // The score: distance grows as the glider works toward the mark and never shrinks.
 const t2 = taskOfDay(1, sky.sources, height);
 let last = -1;

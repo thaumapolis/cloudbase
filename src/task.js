@@ -159,7 +159,11 @@ export function distanceTo(x, z, mark) {
 export function advance(task, x, z) {
   if (task.done) return null;
   const mark = activeMark(task);
-  if (distanceTo(x, z, mark) > MARK_RADIUS) return null;
+  // `<=` rather than `>`: rounding a cylinder has to be *measured*, and a position that is not a
+  // number measures nothing. When an instrument once handed the aircraft a bad target speed the
+  // state went NaN, every distance was NaN, `NaN > MARK_RADIUS` was false, and the day scored
+  // complete -- all marks, full distance -- inside a single step.
+  if (!(distanceTo(x, z, mark) <= MARK_RADIUS)) return null;
   task.index += 1;
   if (task.index >= task.marks.length) {
     task.done = true;

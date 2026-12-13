@@ -16,7 +16,7 @@
  */
 import { generateHeightmap, heightAt, FIELD } from './terrain.js';
 import { Sky, LCL, SUBSIDENCE, windAt } from './sky.js';
-import { Glider, cruise } from './glider.js';
+import { Glider, cruise, densityRatio } from './glider.js';
 import { createRenderer, SUN } from './render.js';
 import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
 import { clamp, wrapAngle } from './util.js';
@@ -230,13 +230,34 @@ function formatTime(s) {
 }
 
 // --- the instruments ----------------------------------------------------
+/**
+ * What the right-hand panel says about this leg, in the units it prints them in.
+ *
+ * One derivation, two consumers: the panel draws these three numbers and `state()` hands the same
+ * three to anything flying the game from outside. A pilot that re-derived the speed-to-fly or the
+ * bearing could disagree with the screen -- and a flight it completes would prove nothing about the
+ * game a person plays. `flySpeed` is km/h like the dial; `markBearing` is radians, positive right.
+ */
+function instruments() {
+  const g = world.glider;
+  const mark = activeMark(world.task);
+  const crs = cruise(AIR_SINK, headwindTo(g, mark), world.expectedClimb);
+  return {
+    // The polar is solved in true airspeed and the dial reads indicated, so the number the panel
+    // prints has to be converted or it disagrees with the gauge sitting next to it -- 4 % off the
+    // field, 8 % at cloudbase, which is the stick a pilot would have to find unaided.
+    flySpeed: crs.v * Math.sqrt(densityRatio(g.alt)) * 3.6,
+    markBearing: Math.atan2(mark.z - g.z, mark.x - g.x) - g.heading,
+    need: heightNeeded(g, mark, heightAt(world.height, mark.x, mark.z), crs),
+  };
+}
+
 function hud() {
   const g = world.glider;
   if (g === null) return;
   const mark = activeMark(world.task);
   const d = distanceTo(g.x, g.z, mark);
-  const crs = cruise(AIR_SINK, headwindTo(g, mark), world.expectedClimb);
-  const need = heightNeeded(g, mark, heightAt(world.height, mark.x, mark.z), crs);
+  const { flySpeed, markBearing, need } = instruments();
 
   dom.alt.textContent = Math.max(0, Math.round(g.agl));
   dom.spd.textContent = Math.round(g.ias * 3.6);
@@ -250,8 +271,7 @@ function hud() {
   dom.markDist.textContent = `${(d / 1000).toFixed(1)} km`;
   // Which way to turn. Everything else in the panel is a number about the leg; this is the only
   // thing that says where the leg is, and without it the turnpoint is a rumour.
-  const rel = Math.atan2(mark.z - g.z, mark.x - g.x) - g.heading;
-  dom.bearing.style.transform = `rotate(${((rel * 180) / Math.PI).toFixed(1)}deg)`;
+  dom.bearing.style.transform = `rotate(${((markBearing * 180) / Math.PI).toFixed(1)}deg)`;
   dom.markName.textContent = world.task.done ? 'task complete' : mark.label;
   // The glide computer says how much height the leg *costs* over what is in hand, so positive is
   // the bad news. This was read the other way round -- straight from its own docstring, which
@@ -261,7 +281,7 @@ function hud() {
     ? `short by ${Math.round(need)} m — find lift`
     : `${Math.round(-need)} m to spare`;
   dom.need.style.color = need > 0 ? '#ff9a72' : 'var(--cream)';
-  dom.stf.textContent = `fly ${Math.round(crs.v * 3.6)}`;
+  dom.stf.textContent = `fly ${Math.round(flySpeed)}`;
   dom.day.textContent = world.day + 1;
 }
 
@@ -545,6 +565,8 @@ window.cloudbase = {
       t: world.time, day: world.day, x: g.x, z: g.z, alt: g.alt, agl: g.agl,
       ias: g.ias * 3.6, tas: g.v, vz: g.wAir, bank: g.bankDeg, gamma: g.gamma,
       stick: { ...stickNow() },
+      // The panel's own three numbers, so an outside pilot steers by the same instruments a person reads.
+      ...instruments(),
       heading: g.heading, n: g.n, clouds: world.sky.clouds.length, parcels: world.sky.parcels.length,
       cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
       taskIndex: world.task.index, taskDone: world.task.done, landed: g.landed,
