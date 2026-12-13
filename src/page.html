@@ -39,7 +39,8 @@
   .gauge span { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.62; }
   .gauge i { font-style: normal; font-size: 10px; opacity: 0.8; color: var(--lift); }
   #instruments { top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left)); }
-  #task { top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); text-align: right; }
+  #task { top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); text-align: right;
+    opacity: 1; transition: opacity 0.4s; }
   #task b { font: 700 20px/1.2 "DejaVu Sans Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
   #task .sub { font-size: 11px; opacity: 0.7; letter-spacing: 0.06em; }
   /* Which way to turn: an arrow that points at the turnpoint relative to the nose. */
@@ -64,8 +65,11 @@
   }
   #caption.show { opacity: 1; }
   /* While a card is up it is saying the same kind of thing the caption pill says, and its button
-     sits exactly where the control words sit. Both go. */
-  body.briefing #caption, body.briefing #hint { opacity: 0; }
+     sits exactly where the control words sit. Both go -- and so does the leg panel, which is the
+     one HUD element that cannot be composed with the cards: it lives top-right, and on a 360 px
+     phone the prose panel reached up into it and its numbers ghosted through the words about them.
+     It describes a task that has not started yet anyway; it fades in with the launch. */
+  body.briefing #caption, body.briefing #hint, body.briefing #task { opacity: 0; }
 
   /* The stick: a pad you can find without looking for it. */
   #pad {
@@ -94,6 +98,7 @@
      still display:flex, which is how all four ended up on screen at once. */
   .card[hidden] { display: none; }
   .card {
+    position: relative;
     max-width: 620px; width: 100%; max-height: 92vh; display: flex; flex-direction: column;
     overflow: hidden;
     background: rgba(14,18,24,0.94); border: 1px solid rgba(244,239,228,0.24);
@@ -115,6 +120,19 @@
     background: rgba(244,239,228,0.1); border-radius: 5px; padding: 2px 7px; height: max-content; }
   .card dd { margin: 0; color: #cfc9bd; }
   .card .foot { display: flex; align-items: center; gap: 14px; margin-top: auto; padding-top: 6px; }
+  /* Prose that stops at the bottom of a panel reads as the end of the sentence. The instruments
+     card used to hide 355 px on a phone -- most of what the instruments mean -- behind a fold that
+     nothing advertised, so a card with more below its box fades the last line and says so. */
+  .card[data-more] .body { mask-image: linear-gradient(to bottom, #000 calc(100% - 30px), rgba(0,0,0,0.2));
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 30px), rgba(0,0,0,0.2)); }
+  /* The words saying it go in the row under the prose, not floating over the prose: pinned to the
+     bottom of the panel they landed on the last line of the sentence they were cutting short. */
+  .card .more {
+    display: none; margin-left: auto; white-space: nowrap;
+    font: 500 10px/1 "DejaVu Sans Mono", ui-monospace, monospace; letter-spacing: 0.14em;
+    text-transform: uppercase; color: rgba(244,239,228,0.62);
+  }
+  .card[data-more] .more { display: block; }
   .card button {
     font: 700 16px/1 "DejaVu Sans", sans-serif; color: #14171c; background: var(--cream);
     border: 0; border-radius: 9px; padding: 14px 26px; cursor: pointer;
@@ -158,7 +176,10 @@
        strip of empty blue over it, and the row of cumulus that the whole day is about was behind
        the paper. The copy is short enough to fit at 44vh, which leaves the horizon line, and the
        cloud street standing on it, in the frame the player opens the game to. */
-    .card { max-height: min(44vh, calc(100vh - 104px)); }
+    .card { max-height: min(76vh, calc(100vh - 104px)); }
+    /* Except the first, which is part of a picture: at 64vh its top edge covered the horizon,
+       so its copy is short enough to live inside 44vh and the cloud street stays in the frame. */
+    #card-0 { max-height: min(44vh, calc(100vh - 104px)); }
     .wide { display: none; }
     .narrow { display: inline; }
   }
@@ -191,6 +212,27 @@
     .gauge b { font-size: 20px; }
     .gauge span { font-size: 9px; }
     #caption { bottom: 8px; font-size: 12px; padding: 5px 12px; }
+  }
+  /* --- short viewports, last: the card heights above are keyed to width, and at equal
+     specificity the rule that comes later is the one that wins. ------------------------------ */
+  /* A phone held upright and short is where the reading cards run out of room, and there is sky to
+     spare above them: the opening card keeps its horizon, the rest may use the frame. `#card-0` is
+     an id and so still outranks this, which is what keeps the horizon in the opening picture. The
+     112 px is the instrument bar plus the gap under it -- the card may be tall, but it may not
+     rise into the numbers it is explaining. */
+  @media (orientation: portrait) and (max-height: 700px) {
+    .card { max-height: min(86vh, calc(100vh - 112px)); }
+  }
+  /* A phone lying flat is the other place the card and the instruments fought: the centred card
+     rose to 15 px from the top edge and the bar ghosted through the heading of the very card about
+     the bar. Here the card sits below the bar instead of under it, and the scrim weights the bottom
+     half so the sky and the clouds above it stay in the frame. The prose is then a scroll longer
+     than the box -- which is what the cue in the foot is for. */
+  @media (orientation: landscape) and (max-height: 520px) {
+    #cards { align-items: flex-end; padding: 8px;
+      background: linear-gradient(to bottom, rgba(8,12,18,0) 0%, rgba(8,12,18,0.05) 28%,
+        rgba(8,12,18,0.62) 52%, rgba(8,12,18,0.92) 76%); }
+    .card { max-height: calc(100vh - 104px); }
   }
 </style>
 </head>
@@ -229,13 +271,12 @@
     <div class="kicker">Cloudbase</div>
     <h1>You have 900 metres and no engine.</h1>
     <div class="body">
-    <p>You are in a sailplane with no engine, nine hundred metres up, over ground the sun has
-      been warming all afternoon. Air comes off it in columns &mdash; thermals &mdash; and where
-      they reach the damp layer the water appears: <b>every cloud is the top of a column of rising
-      air</b>. The wind leans those columns downwind, so aim at the ground under a cloud's
-      <i>upwind</i> edge, not at its middle.</p>
+    <p>Over ground the sun has been warming all afternoon, air comes off it in columns
+      &mdash; thermals &mdash; and where they reach the damp layer the water appears:
+      <b>every cloud is the top of a column of rising air</b>. The wind leans them downwind, so
+      aim at the ground under a cloud's <i>upwind</i> edge, not at its middle.</p>
     </div>
-    <div class="foot"><button data-next="1">Keep going</button><div class="dots"><i class="on"></i><i></i><i></i></div></div>
+    <div class="foot"><button data-next="1">Keep going</button><span class="more">More below &darr;</span><div class="dots"><i class="on"></i><i></i><i></i></div></div>
   </div>
   <div class="card" id="card-1" hidden>
     <div class="kicker">The instruments</div>
@@ -243,30 +284,29 @@
     <div class="body">
     <dl>
       <dt>ALT</dt><dd>height over the ground. When it reaches zero, so do you.</dd>
-      <dt>km/h</dt><dd>the speed the wing feels. 103 is the fastest ground for the height it costs; 78 is as slow as it flies and 180 as fast as you should.</dd>
-      <dt>&#8593;</dt><dd>on the right: which way to turn to point at the turnpoint, and how far it is.</dd>
-      <dt>m/s</dt><dd>the variometer: how the air is moving vertically, amber climbing, blue sinking. It is the only instrument that tells you where the lift is.</dd>
+      <dt>km/h</dt><dd>the speed the wing feels. 103 covers the most ground for the height it costs; 78 is as slow as it flies.</dd>
+      <dt>m/s</dt><dd>the variometer: how the air is moving, <i>not</i> how you are. A steep turn sinks about a metre a second, so +0.6 here can still be height going away.</dd>
+      <dt>&#8593;</dt><dd>which way to turn for the turnpoint, and how far off it is.</dd>
     </dl>
-    <p>Sinking a metre a second spends nine hundred metres in a quarter of an hour, so the day is
-      a race between that and the next column. The panel on the right says how far the next
-      turnpoint is and whether you can reach it from the height you have. When it turns salmon and says <i>short by</i>, you are going to land in a
-      field &mdash; which is not fatal, but it is the end of the day.</p>
+    <p>The panel on the right also says whether your height reaches the turnpoint. When it says
+      <i>short by</i> in salmon, you are going to land in a field &mdash; not fatally, but the day
+      is over. ALT is the gauge that answers the only question worth asking: is this turn paying?</p>
     </div>
-    <div class="foot"><button data-next="2">Next</button><div class="dots"><i></i><i class="on"></i><i></i></div></div>
+    <div class="foot"><button data-next="2">Next</button><span class="more">More below &darr;</span><div class="dots"><i></i><i class="on"></i><i></i></div></div>
   </div>
   <div class="card" id="card-2" hidden>
     <div class="kicker">The controls</div>
     <h2>The stick, and where to point it.</h2>
     <div class="body">
     <dl>
-      <dt>&larr; &rarr;</dt><dd>roll. Bank to turn; a steep turn is how you stay inside a narrow column.</dd>
-      <dt>&uarr; &darr;</dt><dd>elevator, which selects a <i>speed</i> rather than a direction: back stick for 78 km/h, forward for 180. The height each one costs is the game.</dd>
       <dt data-row="drag">drag</dt><dd data-row="drag">on a phone: press anywhere and drag. Left and right rolls, up and back pitches.</dd>
+      <dt>&larr; &rarr;</dt><dd>roll. Bank to turn; a steep turn keeps you inside a narrow column.</dd>
+      <dt>&uarr; &darr;</dt><dd>elevator selects a <i>speed</i>, not a direction: back stick for 78 km/h, forward for 180. What each costs in height is the game.</dd>
     </dl>
-    <p>Fly at about 100&nbsp;km/h between the clouds and slow down to 80 when the variometer goes
-      amber. The faster you fly the less time you spend in sink &mdash; and the more height it costs.</p>
+    <p>Fly about 100 km/h between the clouds and 80 when the variometer goes amber. Flying faster
+      spends less time in sink &mdash; and more height per metre of ground.</p>
     </div>
-    <div class="foot"><button data-fly>Launch</button><div class="dots"><i></i><i></i><i class="on"></i></div></div>
+    <div class="foot"><button data-fly>Launch</button><span class="more">More below &darr;</span><div class="dots"><i></i><i></i><i class="on"></i></div></div>
   </div>
   <div class="card" id="card-over" hidden>
     <div class="kicker" id="overKicker">On the ground</div>
@@ -275,7 +315,7 @@
     <p id="overLine"></p>
     <div class="score" id="overScore"></div>
     </div>
-    <div class="foot"><button data-fly>Fly again</button></div>
+    <div class="foot"><button data-fly>Fly again</button><span class="more">More below &darr;</span></div>
   </div>
 </div>
 <script type="module" src="src/app.js"></script>

@@ -372,12 +372,27 @@ function pointerEnd(ev) {
 }
 
 // --- cards --------------------------------------------------------------
+/**
+ * Say out loud when the card shown has more words below its box.
+ *
+ * A panel of prose that ends mid-line at a rounded border reads as finished, and on a 360 px phone
+ * the instruments card used to hide most of what the instruments mean. The card is scrollable --
+ * `touch-action: pan-y` -- but a affordance nobody can see is not one.
+ */
+function markScrollable() {
+  const card = document.querySelector('#cards .card:not([hidden])');
+  const body = card === null ? null : card.querySelector('.body');
+  if (body === null) return;
+  card.toggleAttribute('data-more', body.scrollHeight > body.clientHeight + 2);
+}
+
 function showCard(which) {
   for (const k of ['0', '1', '2', 'over']) dom[`card${k}`].hidden = k !== String(which);
   dom.cards.hidden = false;
   // While a card is up it is saying what the caption pill says, and its button sits where the
   // control words sit, so both of those go quiet.
   document.body.classList.add('briefing');
+  markScrollable();
 }
 
 function hideCards() {
@@ -482,6 +497,9 @@ function main() {
   window.addEventListener('pointerup', pointerEnd);
   window.addEventListener('pointercancel', pointerEnd);
 
+  // Turning the phone changes how much of a card fits, and a card that used to fit may not.
+  window.addEventListener('resize', markScrollable);
+
   for (const button of document.querySelectorAll('#cards button')) {
     button.addEventListener('click', () => {
       if (button.hasAttribute('data-fly')) {
@@ -576,6 +594,11 @@ window.cloudbase = {
     renderFrame();
     return { ...renderer.info(), canvas: [dom.world.width, dom.world.height] };
   },
+  /**
+   * Recompute the "more below" cue for whichever card is showing. The capture poses unhide a card
+   * to measure it themselves, and the cue is the app's decision, not one for a test to redo.
+   */
+  markScrollable,
   state() {
     const g = world.glider;
     const mark = activeMark(world.task);

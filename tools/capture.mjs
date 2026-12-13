@@ -37,6 +37,11 @@ const POSES = [
   // wide frames are the ones that can hold both, and the assertion below says so where it is true.
   { name: 'portrait-card', width: 390, height: 844, dsf: 2, touch: true, cards: true, seconds: 0,
     claim: 'the opening card on a phone, bottom-anchored with its button on screen' },
+  // The smallest Android viewport still worth designing for. It is a judged frame because this is
+  // where the reading cards run out of room, and where they were silently doing so: at 360 px wide
+  // the instruments card hid 355 px -- all four of its meanings -- below a rounded border.
+  { name: 'small-card', width: 360, height: 640, dsf: 2, touch: true, cards: true, seconds: 0,
+    claim: 'a small phone held upright: every card either fits or says it has more below' },
   { name: 'landscape', width: 844, height: 390, dsf: 2, touch: true, seconds: 10,
     claim: 'the same phone turned sideways, where the vertical is the tight axis' },
 ];
@@ -109,13 +114,8 @@ for (const pose of POSES) {
       const button = shown?.querySelector('button');
       if (!shown || !button) return { missing: 'no card or no button' };
       const r = button.getBoundingClientRect();
-      const body = shown.querySelector('.body');
       return {
         title: shown.querySelector('h1, h2').textContent.trim(),
-        // A card whose prose is taller than its box scrolls, and the first card of a game is not
-        // something a player should have to scroll to find the rules of.
-        need: body === null ? 0 : body.scrollHeight,
-        have: body === null ? 0 : body.clientHeight,
       button: button.textContent.trim(),
       inside: r.bottom <= window.innerHeight && r.right <= window.innerWidth && r.top >= 0,
       bottom: Math.round(window.innerHeight - r.bottom),
@@ -126,10 +126,6 @@ for (const pose of POSES) {
     });
     if (card.missing !== undefined) errors.push(`card: ${card.missing}`);
     else if (!card.inside) errors.push(`card: the ${card.button} button is off screen`);
-    else if (card.need > card.have + 2 && pose.height > pose.width) {
-      errors.push(`the opening card on a phone has to be scrolled to read the end of it:`
-        + ` the words need ${card.need} px and the card gives ${card.have}`);
-    }
     else if (!card.briefing) errors.push('card: the caption pill is still talking over the card');
     // The bar behind the card has to be the model's, not the markup's. It used to be the markup's,
     // so the first frame of the game showed 0 metres above ground under a card headed
@@ -176,6 +172,50 @@ for (const pose of POSES) {
         console.log(`  card "${card.title}" -- ${card.alt} m, "${card.need}",`
           + ` ${card.bottom} px below the ${card.button} button, aircraft`
           + ` ${room ? 'in shot beside it' : `under it (a ${pose.width} px screen has no room)`}`);
+      }
+    }
+    // Every card in turn, not only the one the pose happens to show. Measuring the shown element
+    // alone hides the whole class of defect this is about: the card that ran off a 360 px phone was
+    // the second one. One card is unhidden at a time, because two cards in the same flex row each
+    // measure narrower than a card ever does on its own, and the app -- not this file -- decides
+    // when the cue is owed.
+    const prose = await page.evaluate(() => {
+      const all = [...document.querySelectorAll('#cards .card')];
+      const shown = document.querySelector('#cards .card:not([hidden])');
+      const rows = all.map((card) => {
+        for (const other of all) other.hidden = true;
+        card.hidden = false;
+        window.cloudbase.markScrollable();
+        const body = card.querySelector('.body');
+        const box = card.getBoundingClientRect();
+        // A HUD panel under a translucent card ghosts its numbers through the prose, which is how
+        // the leg panel used to appear inside the card that explains it.
+        const under = ['instruments', 'task', 'hint', 'caption'].filter((name) => {
+          const el = document.getElementById(name);
+          if (getComputedStyle(el).opacity === '0') return false;
+          const h = el.getBoundingClientRect();
+          return box.left < h.right && h.left < box.right && box.top < h.bottom && h.top < box.bottom;
+        });
+        return { id: card.id, over: Math.round(body.scrollHeight - body.clientHeight),
+          cue: getComputedStyle(card.querySelector('.foot .more')).display !== 'none', under };
+      });
+      for (const other of all) other.hidden = true;
+      shown.hidden = false;
+      window.cloudbase.markScrollable();
+      return rows;
+    });
+    for (const row of prose) {
+      // A card may run past its box where the screen has run out of room -- that is what the scroll
+      // and the cue are for -- but not quietly, and not where there was room to fit it.
+      if (row.over > 2 && !row.cue) {
+        errors.push(`${row.id} hides ${row.over} px of prose with nothing to say so`);
+      }
+      if (row.over <= 2 && row.cue) {
+        errors.push(`${row.id} promises more prose below than it has`);
+      }
+      if (row.under.length > 0) {
+        errors.push(`${row.id} sits over the ${row.under.join(' and ')}, whose numbers ghost`
+          + ` through the card`);
       }
     }
   } else {
