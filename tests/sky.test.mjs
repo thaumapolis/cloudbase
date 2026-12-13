@@ -15,10 +15,9 @@
  * reason a pilot expects the lift at the near end of a line of cloud -- so it gets asserted too.
  */
 import assert from 'node:assert/strict';
-import { generateHeightmap, heightAt } from '../src/terrain.js';
+import { FIELD, generateHeightmap, heightAt } from '../src/terrain.js';
 import { LCL, Sky, SUBSIDENCE } from '../src/sky.js';
 import { SUN } from '../src/render.js';
-import { taskOfDay } from '../src/task.js';
 
 const DAY_SEED = 20261211;
 const height = generateHeightmap(DAY_SEED);
@@ -126,14 +125,17 @@ assert.ok(mean(lee) < mean(windward) - 0.1,
 // so a pilot 10 km out and a pilot 2 km out read exactly the same number, and there is nothing to
 // steer on.  The air a column lifts arrives from somewhere, and it arrives from a circle several
 // times wider than the core -- see the inflow shell in `Source.at` -- so the field is graded.
-// Measured along the day-1 course, as the median perpendicular offset from the route to air that
-// reaches the threshold at any height between 700 m and the condensation level:
+// Measured as the median offset from a line the sky was not asked about -- twelve kilometres of
+// open ground north-west of the field, crossing whatever is there -- to air that reaches the
+// threshold at any height between 700 m and the condensation level. It has to be a line nobody
+// chose: the task is set on the heat sites, so measuring the gradient along a task would prove
+// nothing about the air between them:
 //
 //   without the shell   with it
 //   1.8 km to +0.05     0.8 km      (a hint, the way a real approach is)
 //   2.0 km to +0.3      1.5 km
 //   2.3 km to +1.0      2.3 km      (the core is untouched -- this is not a nerf)
-const course = taskOfDay(0).marks;
+const course = [{ x: FIELD.x, z: FIELD.z }, { x: FIELD.x - 9000, z: FIELD.z - 9000 }];
 const offsets = (threshold) => {
   const found = [];
   for (let i = 0; i < course.length - 1; i += 1) {
@@ -169,4 +171,4 @@ assert.ok(median(hint) < median(working) && median(working) < median(strong),
 console.log(`sky: ${sky.clouds.length} clouds, bases all at ${LCL} m, leaning `
   + `${Math.round(mean(drift.map((g) => g.d)))} m downwind; ridge +${mean(windward).toFixed(2)}`
   + ` m/s against ${SUBSIDENCE} in the lee; +0.05/+0.3/+1.0 m/s a median of `
-  + `${(median(hint) / 1000).toFixed(1)}/${(median(working) / 1000).toFixed(1)}/${(median(strong) / 1000).toFixed(1)} km off the day-1 course`);
+  + `${(median(hint) / 1000).toFixed(1)}/${(median(working) / 1000).toFixed(1)}/${(median(strong) / 1000).toFixed(1)} km off a line across open ground`);

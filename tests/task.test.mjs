@@ -5,13 +5,26 @@
  * the surplus, and the only answer to a debt is lift -- so its sign, its slope and its dependence
  * on the MacCready cost are all contracts, not implementation. Progress is by crossing the
  * cylinder in order, because a task you could take in any order is not a task.
+ *
+ * The third thing tested here is the one that was missing when the turnpoints were typed
+ * coordinates: whether the day the task describes can actually be flown on the sky the day has.
  */
 import assert from 'node:assert/strict';
+import { generateHeightmap, FIELD } from '../src/terrain.js';
+import { Sky } from '../src/sky.js';
+import { SUN } from '../src/render.js';
 import { MARK_RADIUS, activeMark, advance, completedDistance, distanceTo, heightNeeded, taskOfDay } from '../src/task.js';
 
-const task = taskOfDay(0);
+const DAYS_HOPS = [1, 2, 3];
+const DAY_SEED = 20261211;
+const height = generateHeightmap(DAY_SEED);
+const sky = new Sky(DAY_SEED, height, SUN);
+
+const task = taskOfDay(0, sky.sources, height);
 assert.equal(task.marks.length, 3, 'day 1 is out and back');
-assert.equal(activeMark(task).label, 'The ridge end');
+assert.equal(task.marks[1].kind, 'turn');
+assert.match(activeMark(task).label, /^The (north|south|east|west|north-east|north-west|south-east|south-west) (moor|high ground|fields|meadows)$/,
+  `the first turnpoint is called "${activeMark(task).label}", which is not a place the ground can be`);
 
 const at = (x, z, alt) => ({ x, z, alt });
 const mark = activeMark(task);
@@ -39,7 +52,7 @@ assert.ok(heightNeeded(at(mark.x - 10000, mark.z, 400), mark, ground, { v: 30, p
 const out = 5000;
 assert.equal(advance(task, mark.x - out, mark.z), null, 'the mark was not reached and the task moved anyway');
 assert.equal(task.index, 1);
-assert.equal(advance(task, mark.x + MARK_RADIUS - 1, mark.z).label, 'The ridge end');
+assert.equal(advance(task, mark.x + MARK_RADIUS - 1, mark.z).label, mark.label, 'rounding the cylinder should report the mark that was rounded');
 assert.equal(activeMark(task).label, 'Home', 'the leg after the turnpoint is the way home');
 const home = activeMark(task);
 assert.equal(advance(task, home.x + MARK_RADIUS - 1, home.z).kind, 'goal');
@@ -47,7 +60,7 @@ assert.equal(task.done, true);
 assert.equal(advance(task, home.x, home.z), null, 'a finished task cannot be scored again');
 
 // The score: distance grows as the glider works toward the mark and never shrinks.
-const t2 = taskOfDay(1);
+const t2 = taskOfDay(1, sky.sources, height);
 let last = -1;
 for (let i = 0; i <= 10; i += 1) {
   const m = activeMark(t2);
@@ -57,7 +70,7 @@ for (let i = 0; i <= 10; i += 1) {
   last = d;
 }
 assert.ok(last > 4000, `flying toward a mark 9 km away scored ${last.toFixed(0)} m`);
-const full = taskOfDay(0);
+const full = taskOfDay(0, sky.sources, height);
 advance(full, full.marks[1].x, full.marks[1].z);
 advance(full, full.marks[2].x, full.marks[2].z);
 const legs = distanceTo(full.marks[0].x, full.marks[0].z, full.marks[1])
@@ -65,4 +78,54 @@ const legs = distanceTo(full.marks[0].x, full.marks[0].z, full.marks[1])
 assert.ok(Math.abs(completedDistance(full, 0, 0) - legs) < 1,
   'a completed task scores its legs, and nothing else');
 
-console.log(`task: ${taskOfDay(2).marks.length - 1} legs on day 3, glide computer signs and slopes hold`);
+// --- the task is set on the sky that is actually working --------------------------------------
+// A hop is a promise that the distance can be crossed, and what keeps it is the lift along the
+// way. Measured against the day's own heat sources -- which are not scattered at random but laid on
+// the best insolation the terrain offers -- every leg has to sit among them. Typed turnpoints did
+// not: the far legs of the long triangle were 6-10 km from the nearest site at every moment of the
+// afternoon, which is not a hard task but an empty one.
+for (const day of [0, 1, 2]) {
+  const t = taskOfDay(day, sky.sources, height);
+  assert.equal(t.marks.length, DAYS_HOPS[day] + 2, `day ${day + 1} has ${t.marks.length - 2} turnpoints, not ${DAYS_HOPS[day]}`);
+  assert.equal(t.marks[t.marks.length - 1].label, 'Home', 'every day ends back at the field');
+  for (let i = 1; i < t.marks.length; i += 1) {
+    const a = t.marks[i - 1], b = t.marks[i];
+    const leg = distanceTo(a.x, a.z, b);
+    assert.ok(leg <= t.reach + 1, `day ${day + 1} leg ${i} is ${(leg / 1000).toFixed(0)} km, over the day's reach`);
+    assert.ok(leg >= t.reach * 0.4, `day ${day + 1} leg ${i} is a ${(leg / 1000).toFixed(0)} km stroll`);
+    const n = Math.round(leg / 1000);
+    const near = [];
+    for (let k = 0; k <= n; k += 1) {
+      const px = a.x + (b.x - a.x) * k / n, pz = a.z + (b.z - a.z) * k / n;
+      let d = Infinity;
+      for (const s of sky.sources) d = Math.min(d, distanceTo(px, pz, s));
+      near.push(d);
+    }
+    const sorted = [...near].sort((x, y) => x - y);
+    assert.ok(sorted[sorted.length >> 1] < 2500,
+      `day ${day + 1} leg ${i} has its nearest heat source a median of ${(sorted[sorted.length >> 1] / 1000).toFixed(1)} km away`);
+    assert.ok(near.filter((d) => d < 2500).length / near.length >= 0.6,
+      `day ${day + 1} leg ${i} is ${(100 - near.filter((d) => d < 2500).length / near.length * 100).toFixed(0)}% further than 2.5 km from any heat source`);
+  }
+  // The same day set twice is the same task: a player's route cannot depend on when the page ran.
+  const again = taskOfDay(day, sky.sources, height);
+  assert.deepEqual(again.marks, t.marks, `day ${day + 1} is set differently the second time`);
+}
+// The third day is a triangle, not three marks in a row: seen from the start they have to be in
+// different places, which is the only thing that makes the return leg a different problem.
+{
+  const t = taskOfDay(2, sky.sources, height);
+  const bearings = t.marks.slice(1, -1).map((m) => Math.atan2(m.z - FIELD.z, m.x - FIELD.x));
+  for (let i = 1; i < bearings.length; i += 1) {
+    const gap = Math.abs(((bearings[i] - bearings[0] + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+    assert.ok(gap >= 0.7, `day 3 turnpoints ${i} and ${i + 1} are ${(gap * 180 / Math.PI).toFixed(0)} degrees apart seen from launch`);
+  }
+}
+
+const days = [0, 1, 2].map((d) => {
+  const t = taskOfDay(d, sky.sources, height);
+  let km = 0;
+  for (let i = 1; i < t.marks.length; i += 1) km += distanceTo(t.marks[i - 1].x, t.marks[i - 1].z, t.marks[i]);
+  return `${t.name} ${(km / 1000).toFixed(0)} km`;
+});
+console.log(`task: ${days.join(', ')}; every hop on a heat source the sun chose; glide computer signs and slopes hold`);

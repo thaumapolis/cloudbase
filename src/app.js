@@ -57,7 +57,10 @@ function say(text, seconds) {
 export function launch(day) {
   world.day = day;
   world.sky = new Sky(DAY_SEED + day * 173, world.height, SUN);
-  const first = taskOfDay(day).marks[1];
+  // The task is set from the day's own sky: every turnpoint lands on a heat source, and the heat
+  // sources are where the insolation put them, so the route is a promise the model can keep.
+  world.task = taskOfDay(day, world.sky.sources, world.height);
+  const first = world.task.marks[1];
   const start = { x: FIELD.x + 2600, z: FIELD.z - 600 };
   // Nine hundred metres over the ground the aircraft is standing on. This used to measure the
   // airfield -- 2.6 km off, and not the same hill -- and call the result the start altitude, so
@@ -65,7 +68,6 @@ export function launch(day) {
   const ground = heightAt(world.height, start.x, start.z);
   const heading = Math.atan2(first.z - start.z, first.x - start.x);
   world.glider = new Glider(start.x, start.z, ground + 900, heading, 27, ground);
-  world.task = taskOfDay(day);
   world.time = 0;
   world.flying = true;
   world.landed = null;
@@ -447,7 +449,7 @@ function main() {
       if (button.hasAttribute('data-fly')) {
         launch(world.landed === null ? world.day : (world.task.done ? world.day + 1 : world.day));
         hideCards();
-        say('Release. There is the ridge, and the sky over it is already building.', 6);
+        say(`Release. ${world.task.marks[1].label}, and the sky over the field is already building.`, 6);
       } else {
         showCard(button.getAttribute('data-next'));
       }
