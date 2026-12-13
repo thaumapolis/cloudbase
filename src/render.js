@@ -229,21 +229,44 @@ vec3 crop(float h) {
   if (h < 0.84) return vec3(0.400, 0.455, 0.240);
   return vec3(0.555, 0.520, 0.390);
 }
+// How wide a field is at this point, in metres, on each of the two axes.  Two decisions, because
+// the landscape made two.  A parish enclosed at one moment at one scale -- medieval 120 m or
+// post-war 270 m -- and then, inside the parish, a block of 820 m is either strips or paddocks:
+// a ploughman with a short ox makes narrow long fields, a man with a steam tractor makes squares,
+// and the two were surveyed by different people who never spoke to each other.
+//
+// One number per parish was the lattice that still read as generated: every field in view the same
+// size, and the sizes lined up across the whole landscape. Blocks whose periods cannot coincide
+// break that, and a strip running one way next to a strip running the other way is the cheapest
+// possible proof that somebody decided this.  The upper end of the parish range used to be three
+// hundred and thirty metres, and at nine hundred metres over flat ground that is a diamond ninety
+// pixels across with nothing inside it -- the near field of every phone frame.
+vec2 fieldScale(vec2 r) {
+  float fscale = mix(120.0, 270.0, hash(floor(r / 1900.0) + 12.9));
+  vec2 block = floor(r / 820.0);
+  float strips = step(0.55, hash(block + 41.0));
+  float along = step(0.5, hash(block + 17.0));
+  // Not as extreme as the history: 0.42 against 2.1 made a block boundary into a staircase of dark
+  // segments where two lattices of very different period crossed, and the landscape gained a set of
+  // black motorway junctions every 820 m. These still read as strips beside paddocks.
+  vec2 sg = mix(vec2(0.68, 1.50), vec2(1.50, 0.68), along);
+  return fscale * mix(vec2(1.0), sg, strips);
+}
+
 // How much of this point is hedge: three to nine metres of dark green along a field boundary,
 // and nothing at all where the boundary was pulled down to make one big field.  The removal
 // belongs to the line rather than to whoever asks about it, so a hedge that is not there cannot
-// cast a shadow either.
-float hedgeCoverage(vec2 q, float fscale) {
-  vec2 cell = floor(q / fscale);
-  vec2 f = fract(q / fscale);
-  float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
-  // In units of the field, because the field is what varies: on a 200 m field this is 1.6 to 4 m
-  // either side of the boundary line, which is the hedge a farmer actually lays. It used to run to
-  // 0.032 -- up to 14 m either side, and at a hundred and eighty metres the map was a grid of dark
-  // channels wide enough to be lanes, which is what made the patchwork read as painted tiles.
-  float halfw = mix(0.008, 0.020, hash(cell + 3.1));
+// cast a shadow either.  Metres throughout: a hedge is the width the hedge is, whatever the field
+// beside it happens to measure. It used to be asked as a fraction of the field -- up to 0.032, so
+// 14 m either side on a big one -- and at a hundred and eighty metres the map was a grid of dark
+// channels wide enough to be lanes.
+float hedgeCoverage(vec2 q) {
+  vec2 g = fieldScale(q);
+  float edge = min(min(fract(q.x / g.x), 1.0 - fract(q.x / g.x)) * g.x,
+                   min(fract(q.y / g.y), 1.0 - fract(q.y / g.y)) * g.y);
+  float halfw = mix(1.6, 4.2, hash(floor(q / g) + 3.1));
   return (1.0 - smoothstep(halfw * 0.6, halfw * 1.7 + fwidth(edge), edge))
-       * step(0.17, hash(cell.yx + 7.3));
+       * step(0.17, hash(floor(q / g).yx + 7.3));
 }
 
 ${GLSL_AIR}
@@ -273,17 +296,13 @@ void main() {
   vec2 R = vec2(W.x * ca + W.y * sa, -W.x * sa + W.y * ca);
   vec2 parishCell = floor(R / 1900.0);
   float parish = hash(parishCell);
-  // How big a field is belongs to the parish, not to the map. Medieval strips of a hundred and
-  // twenty metres and post-war consolidation of two hundred and seventy sit side by side in the
-  // same view, and one number for the whole landscape is a second reason it tiles. The upper end
-  // used to be three hundred and thirty, and at nine hundred metres over flat ground that is a
-  // diamond ninety pixels across with nothing inside it -- the near field of every phone frame.
-  float fscale = mix(120.0, 270.0, hash(parishCell + 12.9));
-  vec2 cell = floor(R / fscale);
-  // Where inside its own boundary a field is, in units of that field: the edge distance is what
-  // the hedgerow, the headland and the shadow are all measured from.
-  vec2 f = fract(R / fscale);
-  float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+  vec2 g = fieldScale(R);
+  vec2 cell = floor(R / g);
+  // Where inside its own boundary a field is.  The edge distance is in metres, because the
+  // hedgerow, the headland and the cast shadow are all things of a fixed width on the ground, and
+  // because the field's own axes are no longer the same length as each other.
+  vec2 f = fract(R / g);
+  float edge = min(min(f.x, 1.0 - f.x) * g.x, min(f.y, 1.0 - f.y) * g.y);
   vec3 col = crop(hash(cell));
   // Every field in the parish is a bit the same colour, which is what a landscape of ten
   // thousand small decisions by ten thousand tenants actually looks like.
@@ -306,30 +325,30 @@ void main() {
   // The headland: the strip at the edge the tractor turns on, cut to stubble and always a shade
   // paler and drier than the middle of the field. It is also what makes a boundary read as two
   // fields meeting rather than as one field with a line drawn on it.
-  col = mix(col, crop(hash(cell + 9.4)), (1.0 - smoothstep(0.015, 0.062, edge)) * 0.42);
+  col = mix(col, crop(hash(cell + 9.4)), (1.0 - smoothstep(3.0, 13.0, edge)) * 0.42);
 
   // Hedgerows.  A third of them have been pulled down to make one big field, and the rest are
   // between three and nine metres wide -- an enclosure history rather than a tiling, so no two
   // kilometres of it repeat.  Dark green rather than black, because a black lattice at this
   // height is a chessboard.
-  float ink = hedgeCoverage(R, fscale);
+  float ink = hedgeCoverage(R);
   // Below about a pixel and a half of ground a hedge is no longer a hedge, it is a grey wash,
   // and letting it alias is what turned the middle distance into a screen door.
   float near = 1.0 - smoothstep(4.0, 9.0, px);
   ink *= near;
-  col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.46);
+  col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.40);
   // A hedge is laid, and every thirty metres or so a hawthorn has been left to grow out of it.
   // From nine hundred metres the difference between that and a drawn line is the whole
   // difference between a hedge and a lattice: the same dark green, broken on a twenty-two metre
   // scale, reads as something that was planted and neglected rather than as something stroked.
-  col = mix(col, vec3(0.098, 0.158, 0.094), ink * 0.50 * step(0.74, hash(floor(R / 34.0))));
+  col = mix(col, vec3(0.098, 0.158, 0.094), ink * 0.42 * step(0.74, hash(floor(R / 34.0))));
   // A hedge is four metres up, and the sun is thirty-four degrees above the horizon, so it lays a
   // six metre shadow on the side away from the light. That is what turns a drawn outline into
   // something standing on the ground, and it is deliberately one-sided: the same dark band on both
   // sides would put the chessboard back and say nothing about where the sun is.
   vec2 castWorld = uSun.xz * (4.0 / max(uSun.y, 0.2));
   float castInk = hedgeCoverage(R + vec2(castWorld.x * ca + castWorld.y * sa,
-    -castWorld.x * sa + castWorld.y * ca), fscale) * near;
+    -castWorld.x * sa + castWorld.y * ca)) * near;
   col *= 1.0 - 0.24 * castInk * (1.0 - ink);
 
   // Lanes. A parish boundary that was a droveway before it was a field edge gets a surface,
