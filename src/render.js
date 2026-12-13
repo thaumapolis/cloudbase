@@ -131,17 +131,32 @@ void main() {
   vec3 col = airMass(d);
   // Cirrus. A thermal afternoon hardly ever gives you a sky that is a pure gradient: two or three
   // times above the cumulus there is a veil of ice crystal dragged out along the wind, and it is
-  // the difference between a sky and a painted backdrop. The ray is put down onto a plane a
-  // hundred kilometres across -- the construction of a map projection, so a streak overhead is
-  // short and a streak at the horizon is long -- and sampled along the wind, slowly moving with it.
-  vec2 p = d.xz / max(d.y, 0.06) * 0.00004 - normalize(uWind.xy + vec2(1e-5)) * (uTime * 0.0000016);
+  // the difference between a sky and a painted backdrop.
+  //
+  // The ray is put down onto a plane at the veil's own height -- the construction of a map
+  // projection, so a streak overhead is short and a streak at the horizon is long. That quotient is
+  // metres of cloud per metre of height, so it has to be divided by the width of a feature before
+  // it can be a noise coordinate, and both numbers are named here because the bug was a unit: the
+  // constant was 0.00004, which put every direction in the sky inside one noise cell. They all
+  // asked for the same number, it came out at 0.17, the threshold asked for 0.48, and the veil drew
+  // nothing at all -- a feature that shipped and has never once been on screen.
+  const float VEIL_H = 8000.0;      // m -- the ice layer rides well above the cumulus tops
+  const float VEIL_CELL = 2600.0;   // m -- how wide a streak's parent eddy is
   vec2 wd = normalize(uWind.xy + vec2(1e-5));
-  vec2 q = vec2(dot(p, vec2(wd.y, -wd.x)) * 2.4, dot(p, wd) * 0.34);
+  vec2 p = (d.xz / max(d.y, 0.06)) * (VEIL_H / VEIL_CELL)
+         - wd * (uTime * uWind.z / VEIL_CELL);
+  // Cross-wind the cells are a kilometre across and along it seven times that, which is what a
+  // wind-stretched streak is. The wide threshold band is deliberate: a cirrus edge has no edge, and
+  // the narrow one made every patch a hard scrape across the blue.
+  vec2 q = vec2(dot(p, vec2(wd.y, -wd.x)) * 2.4, dot(p, wd) * 0.42);
   float veil = vnoise(q) * 0.6 + vnoise(q * 2.7 + 5.3) * 0.3 + vnoise(q * 6.1) * 0.1;
-  veil = smoothstep(0.48, 0.76, veil)
+  veil = smoothstep(0.44, 0.92, veil)
        * smoothstep(0.035, 0.30, d.y)
        * (0.30 + 0.70 * smoothstep(2.0, 7.0, uWind.z));
-  col = mix(col, col * 1.46 + vec3(0.055, 0.060, 0.072), veil * 0.48);
+  // Ice crystal scatters everything, so a veil is the same colour as the sky behind it and merely
+  // lighter -- lifting the blue rather than mixing white into it keeps the patches aloof instead of
+  // foggy, which is the difference between a high veil and weather closing over.
+  col = mix(col, col * 1.18 + vec3(0.085, 0.095, 0.115), veil * 0.34);
   float s = max(dot(d, uSun), 0.0);
   // The disc and its inner glare -- the sky's alone, because nothing on the ground is ever
   // along the same ray as the sun. Everything about the airmass itself is in airMass now.
