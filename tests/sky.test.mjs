@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { generateHeightmap, heightAt } from '../src/terrain.js';
 import { LCL, Sky, SUBSIDENCE } from '../src/sky.js';
 import { SUN } from '../src/render.js';
+import { taskOfDay } from '../src/task.js';
 
 const DAY_SEED = 20261211;
 const height = generateHeightmap(DAY_SEED);
@@ -119,6 +120,53 @@ assert.ok(mean(lee) < mean(windward) - 0.1,
   `the lee (${mean(lee).toFixed(2)} m/s) is not quieter than the windward face`
   + ` (${mean(windward).toFixed(2)} m/s)`);
 
+// --- the approach: the variometer has to say more the nearer you get -------------------------
+// A column is a shaft about 1.2 km across at 1 m/s, which is the right shape and the wrong
+// *information*: a gaussian that steep falls below a readable 0.05 m/s about 1.8 km from the axis,
+// so a pilot 10 km out and a pilot 2 km out read exactly the same number, and there is nothing to
+// steer on.  The air a column lifts arrives from somewhere, and it arrives from a circle several
+// times wider than the core -- see the inflow shell in `Source.at` -- so the field is graded.
+// Measured along the day-1 course, as the median perpendicular offset from the route to air that
+// reaches the threshold at any height between 700 m and the condensation level:
+//
+//   without the shell   with it
+//   1.8 km to +0.05     0.8 km      (a hint, the way a real approach is)
+//   2.0 km to +0.3      1.5 km
+//   2.3 km to +1.0      2.3 km      (the core is untouched -- this is not a nerf)
+const course = taskOfDay(0).marks;
+const offsets = (threshold) => {
+  const found = [];
+  for (let i = 0; i < course.length - 1; i += 1) {
+    const a = course[i], b = course[i + 1];
+    const n = Math.round(Math.hypot(b.x - a.x, b.z - a.z) / 1000);
+    for (let k = 0; k <= n; k += 1) {
+      const px = a.x + (b.x - a.x) * k / n, pz = a.z + (b.z - a.z) * k / n;
+      let reached = null;
+      for (let d = 0; d <= 15000 && reached === null; d += 250) {
+        for (let ang = 0; ang < 12 && reached === null; ang += 1) {
+          for (const y of [700, 950, 1200]) {
+            if (sky.updraft(px + d * Math.cos((ang * Math.PI) / 6), y, pz + d * Math.sin((ang * Math.PI) / 6)) >= threshold) {
+              reached = d;
+              break;
+            }
+          }
+        }
+      }
+      found.push(reached === null ? Infinity : reached);
+    }
+  }
+  return found.sort((x, y) => x - y);
+};
+const median = (a) => a[a.length >> 1];
+const hint = offsets(0.05), working = offsets(0.3), strong = offsets(1.0);
+assert.ok(median(hint) < 1000,
+  `the first lift a variometer can see is a median of ${(median(hint) / 1000).toFixed(1)} km off the course:`
+  + ' the instrument gives a pilot nothing to steer between one cloud and the next');
+assert.ok(median(hint) < median(working) && median(working) < median(strong),
+  `the field is a step, not a gradient: ${(median(hint) / 1000).toFixed(1)} / ${(median(working) / 1000).toFixed(1)}`
+  + ` / ${(median(strong) / 1000).toFixed(1)} km to +0.05 / +0.3 / +1.0 m/s`);
+
 console.log(`sky: ${sky.clouds.length} clouds, bases all at ${LCL} m, leaning `
   + `${Math.round(mean(drift.map((g) => g.d)))} m downwind; ridge +${mean(windward).toFixed(2)}`
-  + ` m/s against ${SUBSIDENCE} in the lee`);
+  + ` m/s against ${SUBSIDENCE} in the lee; +0.05/+0.3/+1.0 m/s a median of `
+  + `${(median(hint) / 1000).toFixed(1)}/${(median(working) / 1000).toFixed(1)}/${(median(strong) / 1000).toFixed(1)} km off the day-1 course`);

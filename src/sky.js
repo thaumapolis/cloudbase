@@ -66,6 +66,9 @@ export function windAt(y) {
 const BUBBLE_RISE = 0.86;   // a packet climbs at a little under its own peak vertical speed
 const ENTRAIN = 0.20;       // metres of radius gained per metre of climb
 const DILUTE = 0.00028;     // per metre of climb: buoyancy spent dragging neighbours along
+/** The convergent air around a column: its size relative to the core, and where it stops. */
+const FRINGE = 0.30;        // peak inflow as a fraction of the core's own vertical speed
+const FRINGE_CUT2 = 12.0;   // (radius / column radius)^2: nothing beyond 3.5 radii is claimed
 /**
  * How much faster a packet climbs once it is above the condensation level.
  *
@@ -194,11 +197,20 @@ class Source {
     const dx = x - (this.x + s.dx);
     const dz = z - (this.z + s.dz);
     const rad2 = (dx * dx + dz * dz) / (r * r);
-    if (rad2 > 3.6) return 0;
+    if (rad2 > FRINGE_CUT2) return 0;
     // The top of a building column is where it is mixing outward into dry air, so the last couple
     // of hundred metres are softer than the shaft beneath them.
     const tip = 0.35 + 0.65 * clamp((this.top - y) / 200, 0, 1);
-    return this.wAt(y) * Math.exp(-rad2 * 1.15) * tip;
+    // Continuity.  A column lifting 3 m/s through its own 1.2 km cross-section has to have air
+    // arriving from somewhere, and it arrives from a circle several times wider than the core --
+    // shallow, convergent, and far more weakly marked than the shaft, but there.  The shape is a
+    // shell rather than a second bell: on the axis the inflow has already been swallowed by the
+    // column, so it peaks at about two radii out and dies before 3.5.  It exists for the player as
+    // much as for the arithmetic: without it a variometer reads the same -0.22 ten kilometres from
+    // working sky as it does one kilometre from it, and the one piece of information a cross-country
+    // pilot uses to decide which way to turn is missing from the instrument panel.
+    const shell = FRINGE * (rad2 / 4) * Math.exp(-rad2 / 4);
+    return (this.wAt(y) * Math.exp(-rad2 * 1.15) + this.wAt(y) * shell) * tip;
   }
 }
 
