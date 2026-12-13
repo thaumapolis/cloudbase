@@ -587,22 +587,34 @@ float bumpAt(float h) { return mix(0.40, 0.62, smoothstep(0.0, 0.5, h)); }
 // which stopped rising when its own bit of air ran out of buoyancy, so the crown is several metres
 // of difference in height per ten degrees of azimuth.  Applied to the height rather than to the
 // width, because closing a dome by shrinking its radius leaves a hole in the top of the cloud for
-// anyone above it to look down through.
+// anyone above it to look down through -- but only down as far as crownLift allows, see below.
 float crown(float u, float s) {
   float ang = TAU * u;
   // Four to six turrets, not forty.  The sample point travels a small circle in the noise, so the
   // field goes round a handful of times: asked for more, neighbouring turns of the 40 land on
-  // different noise cells, the shell closes at wildly different heights 9 degrees apart, and the
-  // cloud grows a thicket of needles off its crown.
+  // different noise cells, and the difference between turns becomes bigger than the mesh can carry.
   return 1.0 + 0.11 * (noise3(vec3(cos(ang), 3.1, sin(ang)) * 0.9 + s) - 0.5) * 2.0;
 }
+
+// How much of that difference of height survives at this height, and the reason the crown needs one
+// at all: the shell is a surface of revolution closed on the axis, so the ring that closes it is
+// meant to be ONE point.  As long as its height still varies with turn, the closing vertices sit at
+// different heights on the axis and the quads between the last ring and them stretch into flat
+// blades hanging off the top of the cloud -- measured on the 0.4 s frame, a hard-edged grey tab
+// 30-60 px tall above a cumulus, the one shape in the whole sky that is unmistakably not a cloud.
+// A real crown does not close like this: neighbouring turrets merge into a ridge, which a (turn,
+// height) grid cannot represent.  So the turrets keep their difference of height down where the
+// cloud has a flank to carry it, and the last sixth closes as one dome.  Over six rings, which is
+// what the mesh has between h = 0.78 and its top: spread over that many the difference is a slope,
+// and concentrated into one it is a spike.
+float crownLift(float h) { return 1.0 - smoothstep(0.78, 0.99, h); }
 
 vec3 pile(float u, float h, float tower, float s, float churn) {
   float ang = TAU * u;
   float f = profile(h, tower);
   vec3 q = vec3(f * cos(ang), h * 1.15, f * sin(ang));
   f = max(f * (1.0 + bumpAt(h) * lobes(q, s, churn)), 0.0);
-  return vec3(f * cos(ang), h * crown(u, s), f * sin(ang));
+  return vec3(f * cos(ang), h * mix(1.0, crown(u, s), crownLift(h)), f * sin(ang));
 }
 
 // How far below the condensation level a point of the base hangs, in the pile's own height units.
