@@ -688,7 +688,20 @@ void main() {
   // the aspect ratio; the fragment shader needs turrets that are the same size wherever they are.
   vLocal = vec3(p.x * iBody.w, p.y * iShape.x, p.z * iBody.w) / 90.0 + vec3(s, s * 1.7, s * 0.3);
   vKm = length(vView) / 1000.0;
-  vFog = 1.0 - exp(-pow(vKm * 1000.0 / uFogFar, 1.6));
+  // Airmass is not one number per cloud.  The haze that does this fading sits in the lowest
+  // kilometre or two of the air, so the base of a cloud twenty kilometres out looks through a good
+  // deal more of it than the crown does.  With one value for the whole pile the shaded base kept
+  // all of its contrast while sitting against the most faded part of the sky, which is what made
+  // the far bank read as a row of plates with an edge you could cut yourself on.  Optical depth
+  // through a layer whose density falls as exp(-h / H) is proportional to that density at the
+  // height being looked at, so the same fog law is now asked with a weight that falls with height.
+  // Referred to the middle of a cumulus (LCL 1250 m, depths 300-900 m), the mean fading of a
+  // distant skyline is what it was and only the difference between a base and a crown moves:
+  // 1.44x at the base, 0.63x at the crown of a deep one.  Under a kilometre it changes nothing.
+  const float HAZE_REF_M = 1650.0;     // mid-cumulus, where the tuning used to sit
+  const float HAZE_SCALE_M = 1100.0;   // the depth of the layer that does the fading
+  float airmass = exp((HAZE_REF_M - world.y) / HAZE_SCALE_M);
+  vFog = 1.0 - exp(-pow(vKm * 1000.0 / uFogFar, 1.6) * airmass);
   gl_Position = uVP * vec4(world, 1.0);
 }`;
 
