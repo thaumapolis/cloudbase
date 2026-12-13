@@ -1,6 +1,6 @@
 # Cloudbase
 
-<!-- Front page image: tests/golden/cruise.png -->
+<!-- Front page image: docs/card.png -->
 <!-- Requires: webgl2 -->
 
 A cross-country sailplane task over a valley whose weather is simulated rather than painted: every cloud in the sky is the visible top of a column of rising air, and the game is spending 900 metres of height to get from one column to the next and home again.
@@ -9,9 +9,9 @@ A cross-country sailplane task over a valley whose weather is simulated rather t
 
 *About that link: it is served by GitHub Pages from this repository — the same deploy that builds the [org front page](https://thaumapolis.github.io/) copies the committed `index.html` verbatim, so the link and the artifact are one file. That deploy runs on every push to the front page plus a best-effort scheduled run, so the copy on the wall can lag this repository, usually by hours and occasionally longer. It needs the network to *load*; once loaded the page asks for nothing else. Opening [`index.html`](index.html) from disk behaves identically and needs no network at all.*
 
-![Hands-off cruise: the ridge ahead, cumulus over it, and the leg panel on the right](tests/golden/cruise.png)
+![Eight hundred metres over the patchwork: a cloud street along the horizon, two cumuli close enough to fly to, and the vario reading +0.8 m/s](docs/card.png)
 
-Every picture in this README is one of the six frames the test suite compares against (`tests/golden/`), so nothing here can show you something the shipped file does not paint.
+Every picture in this README was painted by the file this repository ships. Three of them are frames the test suite compares against (`tests/golden/`); the card above is `node tools/capture-card.mjs`, which opens the same `index.html` at the 2:1 aspect the front page uses.
 
 ## The one claim worth checking
 
@@ -73,7 +73,7 @@ Everything is pinned by `flake.lock`. Open `index.html` in any browser to play i
 # all commands run inside the pinned toolchain
 nix develop
 
-node tools/build.mjs              # src/ -> index.html (~83 KB, no network, no bundler daemons)
+node tools/build.mjs              # src/ -> index.html (~92 KB, no network, no bundler daemons)
 bash tools/check.sh               # index.html is the current build of src/, plus behaviour tests
 bash tools/check.sh --browser     # ...and the six golden frames, painted and compared
 ```
@@ -84,3 +84,4 @@ Two tools are worth knowing about:
 
 - `node tools/framefit.mjs` projects the aircraft's own wingtips through the renderer's own matrices — including the field of view `framing()` picks for that shape — for eight viewport shapes, and prints where they land in the picture. The rig is solved from the shape of the viewport rather than chosen: a phone held upright is not allowed the 30° horizontal sweep a fixed 60° vertical field gives it, so the field opens until the sweep reaches 33°, and the eye rides higher in proportion so the ship and the horizon land in the same place in the picture on every screen (0.011 of a frame height across all eight).
 - `UPDATE_GOLDEN=1 node tools/capture.mjs` re-records the six frames. Look at every new or changed baseline before accepting it: a golden that recorded a regression has only made it official.
+- `node tools/capture-card.mjs` repaints `docs/card.png`, the picture the organisation's front page shows for this project. It poses the game at 2:1 -- the aspect the wall crops to -- and refuses to write a frame whose wingtip has left the screen or whose sky has fewer than two clouds in it. Re-run it after anything that changes the sky or the ground, and `CARD_SECONDS=` / `CARD_STICK=` let you look for a better moment.
