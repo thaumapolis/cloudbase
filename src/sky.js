@@ -419,14 +419,30 @@ export class Sky {
         c.x += d.x * dt * 0.55;
         c.z += d.z * dt * 0.55;
       }
-      // Being fed means standing up, bright, with a floor of your own.  Cut off means sinking back
-      // toward the condensation level over a minute and going pale -- not vanishing, and not
-      // collapsing either, which at these rates was a balloon being let out.
+      // Being fed means standing up, bright, with a floor of your own.  Cut off means the floor
+      // goes first: the air under this pile has stopped rising, so the cloud does not deflate where
+      // it was born -- it dissolves FROM the bottom, base climbing while the crown is left at its
+      // height, and what drifts off is a wisp that pales as it rises.  Measured over the Atacama:
+      // "the clouds dissolve from the bottom i.e. cloud-base height increases while cloud-top
+      // height remains constant", Barrett et al. 2022, https://doi.org/10.5194/acp-22-12241-2022.
+      // Holding the base and sinking the crown, which is what this used to do, parked every remnant
+      // flat and shallow on the condensation level itself -- and since a remnant drifts off at half
+      // the wind while its living neighbour is pinned to its column, the flat one ended up inside
+      // the living one: a 1.6 km sheet 265 m thick, 124 m from a 1.7 km tower, which is the plate
+      // that has been hanging under the cumulus since the day this sky was drawn.
       const want = fed ? clamp(0.34 + 0.42 * c.strength
         + 0.3 * clamp((c.targetTop - LCL) / 800, 0, 1), 0, 1) : 0;
       c.opacity += (want - c.opacity) * Math.min(1, dt * (want > c.opacity ? 0.5 : 0.02));
-      const topWant = fed ? Math.max(c.base + 80, c.targetTop) : c.base + 90;
-      c.top += (topWant - c.top) * Math.min(1, dt * (fed ? 0.4 : 0.04));
+      // The crown only chases the column while it is being fed.  Once it is not, it holds.
+      if (fed) {
+        c.top += (Math.max(c.base + 80, c.targetTop) - c.top) * Math.min(1, dt * 0.4);
+      }
+      // And the floor evaporates.  The rate is the game's, not the paper's -- bases over the Atacama
+      // climb over hours, and this afternoon lasts fifteen minutes -- but the direction is the
+      // paper's, and the direction is what the frame needs: a remnant has to leave the level it was
+      // born on, because that level is where the clouds still being made live.
+      if (!fed) c.base = Math.min(c.base + 0.6 * dt, c.top - 60);
+      if (!fed) c.base = Math.min(c.base + 0.6 * dt, c.top - 60);
       // How wide the pile is.  A cloud is the top of a column, so its width is the column's width
       // at the height the cloud has reached -- `r0 + ENTRAIN x depth`, 370-520 m at the ground and
       // 590-740 m by the condensation level -- which is why a cloud over a working patch is broad

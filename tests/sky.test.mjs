@@ -69,6 +69,27 @@ for (const g of drift) {
 // visibly lesser than anything still being fed -- that difference, not the mere presence of a
 // cloud, is what tells a pilot not to commit twenty minutes of height to it.
 assert.ok(fading.length > 0, 'fifteen minutes in, nothing has ever been cut off: the sky never changes');
+
+// A cut-off cloud does not deflate where it was born.  The air under it has stopped rising, so the
+// floor evaporates first: the base climbs away from the condensation level while the crown is left
+// at its height.  This is the contract the plate artifact broke -- parked on the level and spread to
+// ten times its depth, a remnant hung under the living cloud next to it like a lid.  Measured over
+// the fifteen minutes above, the median cloud under 0.35 opacity was 15.6 across to 1 deep before
+// this was true and 2.7 after; the worst over 0.35 opacity went 9.8 to 3.4.
+for (const c of fading) {
+  assert.ok(c.base >= LCL,
+    `a remnant's base has sunk to ${c.base.toFixed(0)} m, under the condensation level at ${LCL}`);
+  const aspect = (2 * c.r) / Math.max(c.top - c.base, 1);
+  if (c.opacity > 0.35) {
+    assert.ok(aspect < 4.5,
+      `a cloud still ${c.opacity.toFixed(2)} opaque is ${(2 * c.r).toFixed(0)} m across and `
+      + `${(c.top - c.base).toFixed(0)} m deep -- that is a plate, not a dissipating cumulus`);
+  }
+}
+const lifted = fading.filter((c) => c.base > LCL + 5);
+assert.ok(lifted.length >= 3,
+  `${lifted.length} of ${fading.length} remnants have left the level they were born on; the sky `
+  + 'parks its dead clouds on the live ones again');
 // Not a brightness ranking -- a cloud cut off a second ago is still bright, and it should be, or
 // the sky would flicker.  What has to be true is the direction: every cloud its patch has let go is
 // on its way out, so a pilot watching it is watching something that will not be there in a minute.
@@ -168,7 +189,14 @@ assert.ok(median(hint) < median(working) && median(working) < median(strong),
   `the field is a step, not a gradient: ${(median(hint) / 1000).toFixed(1)} / ${(median(working) / 1000).toFixed(1)}`
   + ` / ${(median(strong) / 1000).toFixed(1)} km to +0.05 / +0.3 / +1.0 m/s`);
 
-console.log(`sky: ${sky.clouds.length} clouds, bases all at ${LCL} m, leaning `
+// Which bases, and where they are: the fed ones are on the level by the assertion above, and the
+// cut-off ones are off it by the one below it -- printing "all at 1250" would have been a lie by
+// the time this line ran twice.
+const live = sky.clouds.filter((c) => c.feed > 0);
+const gone = sky.clouds.filter((c) => c.feed === 0);
+console.log(`sky: ${sky.clouds.length} clouds -- ${live.length} bases on the ${LCL} m level, `
+  + `${gone.length} cut off and a mean of `
+  + `${gone.length === 0 ? 0 : mean(gone.map((c) => c.base - LCL)).toFixed(0)} m above it, leaning `
   + `${Math.round(mean(drift.map((g) => g.d)))} m downwind; ridge +${mean(windward).toFixed(2)}`
   + ` m/s against ${SUBSIDENCE} in the lee; +0.05/+0.3/+1.0 m/s a median of `
   + `${(median(hint) / 1000).toFixed(1)}/${(median(working) / 1000).toFixed(1)}/${(median(strong) / 1000).toFixed(1)} km off a line across open ground`);

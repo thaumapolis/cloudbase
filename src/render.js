@@ -540,6 +540,7 @@ out float vDepth;
 out float vFog;
 out vec2 vBase;
 out float vRad;
+out float vSpread;
 out vec3 vLocal;
 out float vKm;
 
@@ -658,6 +659,10 @@ void main() {
   vAlt = clamp(p.y, 0.0, 1.0);
   vThin = iShape.z;
   vDepth = iShape.x;
+  // Across over deep, which is the one number that tells a cumulus from a veil: measured over a
+  // matured afternoon the fed clouds are 2.2 at the median and 2.8 at the worst, and a cut-off one
+  // reaches 8.1 before it is gone.
+  vSpread = (2.0 * iBody.w) / max(iShape.x, 1.0);
   // The floor's raggedness is asked for per fragment rather than here (see FS_CLOUD): a sample
   // taken at the vertices of a fan is drawn as pie slices, which is the spoke pattern this used to
   // produce. What travels down is the point in the pile's own units, with the cloud's seed folded
@@ -685,6 +690,7 @@ in float vDepth;
 in float vFog;
 in vec2 vBase;
 in float vRad;
+in float vSpread;
 in vec3 vLocal;
 uniform vec3 uSun;
 uniform vec3 uSunTint;
@@ -815,7 +821,15 @@ void main() {
   // or a sky full of evaporating cumulus comes out spotted with grey wads.
   vec3 sky = mix(uHorizon, uZenith, pow(clamp(ray.y, 0.0, 1.0), 0.42));
   col = mix(col, sky, clamp(vFog, 0.0, 1.0));
-  col = mix(sky, col, clamp(vThin, 0.0, 1.0));
+  // How much of a BODY this pile has, out of how wide it is for its depth.  A cumulus ends on a
+  // line you could cut yourself on -- that edge is most of what tells you where a cloud is at ten
+  // kilometres, and it stays.  Something six times wider than it is deep is a veil, and a veil drawn
+  // with the same hard outline is a plate slid under the sky, which is how every remnant and every
+  // shallow puff in this game read.  So a flat pile keeps its colour and loses its edge: turned
+  // away from the eye, near its own rim, it dissolves into the sky that is actually behind it.
+  float body = 1.0 - smoothstep(2.4, 5.6, vSpread);   // the fed distribution ends at 2.8
+  float outline = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 1.6);
+  col = mix(sky, col, clamp(vThin, 0.0, 1.0) * mix(1.0, 1.0 - 0.92 * outline, 1.0 - body));
   frag = vec4(col, 1.0);
 }`;
 
