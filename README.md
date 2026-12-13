@@ -33,7 +33,7 @@ Cumulus forms where rising air cools to its condensation level, so every cloud s
 
 Fly at about 100 km/h between the clouds and slow to 80 when the variometer goes amber. The faster you fly, the less time you spend in sink — and the more height it costs per metre of ground.
 
-The variometer reads the **air**, not you. This ship sinks 1.1 m/s in a 42° turn, so a +0.8 reading in a steep bank is height going away, and the altimeter is the gauge that says what *you* are doing. That is why the turn is a choice: shallow — around 20° — costs 0.7 m/s and is the right answer in marginal air, steep costs 1.1 and pays only when the core is strong, and air that is barely rising is worth holding in a gentle arc rather than punching through at speed, because a column you are still inside when it builds is worth the turn.
+The variometer reads the **air**, not you. This ship sinks 1.1 m/s in a 42° turn, so a +0.8 reading in a steep bank is height going away, and the altimeter is the gauge that says what *you* are doing. Twelve seconds of losing height inside rising air and the game says so out loud, quoting the turn's price from the polar at the speed and load factor you are actually flying. That is why the turn is a choice: shallow — around 20° — costs 0.7 m/s and is the right answer in marginal air, steep costs 1.1 and pays only when the core is strong, and air that is barely rising is worth holding in a gentle arc rather than punching through at speed, because a column you are still inside when it builds is worth the turn.
 
 ## What is simulated, and what the numbers come from
 
@@ -81,7 +81,7 @@ nix develop
 
 node tools/build.mjs              # src/ -> index.html (~92 KB, no network, no bundler daemons)
 bash tools/check.sh               # index.html is the current build of src/, plus behaviour tests
-bash tools/check.sh --browser     # ...and the six golden frames, painted and compared
+bash tools/check.sh --browser     # ...and the seven golden frames, painted and compared
 ```
 
 `check.sh` is the whole acceptance pass, and the same file runs on CI, so "green here" and "green there" cannot come to mean different things. It has no skip paths: a missing `node`, a missing Playwright, an empty `tests/golden/` or a stale `index.html` are all red, because a check that silently ran nothing is how a green badge comes to mean nothing.
@@ -90,5 +90,5 @@ Two tools are worth knowing about:
 
 - `node tools/framefit.mjs` projects the aircraft's own wingtips through the renderer's own matrices — including the field of view `framing()` picks for that shape — for eight viewport shapes, and prints where they land in the picture. The rig is solved from the shape of the viewport rather than chosen: a phone held upright is not allowed the 30° horizontal sweep a fixed 60° vertical field gives it, so the field opens until the sweep reaches 33°, and the eye rides higher in proportion so the ship and the horizon land in the same place in the picture on every screen (0.011 of a frame height across all eight).
 - `node tools/pilot.mjs --day 1 --minutes 25 --log` hands the aircraft to a scripted pilot that can see nothing but `state()` — the same numbers the panel draws — and prints the flight minute by minute: altitude, airspeed over the speed the panel asks for, what the air is doing over what the altimeter says *you* are doing, and the mode it chose. `--diagnose` adds the strongest core in the sky and how far off track it sits, which is the difference between a dry day and a pilot who is not looking; it is printed and never flown, because a policy that read it would prove nothing about the game a person plays. Exit code 0 means the task was completed. Run it after anything that changes the polar, the convection or the task setter.
-- `UPDATE_GOLDEN=1 node tools/capture.mjs` re-records the six frames. Look at every new or changed baseline before accepting it: a golden that recorded a regression has only made it official.
+- `UPDATE_GOLDEN=1 node tools/capture.mjs` re-records the seven frames. Look at every new or changed baseline before accepting it: a golden that recorded a regression has only made it official.
 - `node tools/capture-card.mjs` repaints `docs/card.png`, the picture the organisation's front page shows for this project. It poses the game at 2:1 -- the aspect the wall crops to -- and refuses to write a frame whose wingtip has left the screen or whose sky has fewer than two clouds in it. Re-run it after anything that changes the sky or the ground, and `CARD_SECONDS=` / `CARD_STICK=` let you look for a better moment.
