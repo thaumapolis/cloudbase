@@ -3,6 +3,7 @@
  *
  *   nix develop --command node tools/shot.mjs [--seconds 40] [--width 1440] [--height 900]
  *                  [--dsf 1] [--touch] [--out /tmp/x.png] [--stick 0.3,-0.1]
+ *                  [--clip x,y,w,h]
  */
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -19,6 +20,15 @@ const dsf = Number(arg('dsf', 1));
 const seconds = Number(arg('seconds', 0));
 const out = arg('out', '/tmp/agent/lodex/cb-shot.png');
 const stick = arg('stick', '0,0').split(',').map(Number);
+// A whole 1440 px frame viewed whole is a thumbnail. The crop is the same ground at native
+// pixels, which is the only way to tell crisp from smeared -- and the only way to see what an
+// object on the ground actually looks like to the eye that is supposedly looking at it.
+const clip = arg('clip', null);
+const clipRect = clip === null ? null : clip.split(',').map(Number);
+if (clipRect !== null && clipRect.some((n) => !Number.isFinite(n))) {
+  console.error(`shot: --clip wants x,y,w,h in CSS pixels, got "${clip}"`);
+  process.exit(2);
+}
 
 const pkg = await import(process.env.PLAYWRIGHT_ENTRY
   ? pathToFileURL(process.env.PLAYWRIGHT_ENTRY).href : 'playwright');
@@ -43,7 +53,8 @@ if (seconds > 0) await page.evaluate((s) => window.cloudbase.step(s), seconds);
 const state = await page.evaluate(() => window.cloudbase.state());
 const info = await page.evaluate(() => window.cloudbase.info?.() ?? null);
 mkdirSync(path.dirname(out), { recursive: true });
-await page.screenshot({ path: out });
+await page.screenshot(clipRect === null ? { path: out } : { path: out, clip: {
+  x: clipRect[0], y: clipRect[1], width: clipRect[2], height: clipRect[3] } });
 console.log(JSON.stringify({ out, width, height, dsf, state, info }, null, 2));
 if (errors.length > 0) {
   console.error('PAGE ERRORS:\n' + errors.join('\n'));
