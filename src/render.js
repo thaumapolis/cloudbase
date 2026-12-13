@@ -686,7 +686,6 @@ in float vFog;
 in vec2 vBase;
 in float vRad;
 in vec3 vLocal;
-in float vKm;
 uniform vec3 uSun;
 uniform vec3 uSunTint;
 uniform vec3 uShade;
@@ -708,46 +707,86 @@ float n2(vec2 q) {
              mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 
+// How much of one octave of the turret field survives on this pixel.  A bump that lands inside a
+// single pixel is not detail, it is shimmer that slides across the cloud as the aircraft moves, so
+// an octave lets go between three pixels of its own cell and one and a half.  This is a mipmap
+// decision made from
+// the screen derivatives instead of from a table, because the cell here is a size on the ground and
+// the only honest ruler is the pixel asking about it.
+float octaveVis(float freq, float px) {
+  return 1.0 - smoothstep(0.30, 0.62, freq * px);
+}
+
 void main() {
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vView);
   vec3 ray = -V;
-  // The turrets the mesh cannot hold.  A cumulus is 300-900 m deep and its shell is 40 turns by 18
-  // rings, so a bump smaller than about 60 m never reaches the silhouette and one smaller than 200 m
-  // never reaches the shading -- at 1.5 km that is every bump a cumulus actually has, and the result
-  // came out as carved plaster: two grey loaves with a soft wrinkle apiece.
+  // The turrets the mesh cannot hold.  A cumulus is 300-900 m deep and its shell is 96 turns by 28
+  // rings, which is a vertex every 33 m round a 500 m cloud and every 20 m up it: the billows and
+  // the turret shoulders are in the geometry, the 5-15 m crisping a real top has is not, and that
+  // last part is what this field is for.  At the old 40 x 18 the shell could not hold the lobes its
+  // OWN vertex shader displaces it by, and this field was asked to stand in for all of it at once --
+  // which is how a cumulus came out as carved plaster, two grey loaves with a soft wrinkle apiece.
   //
   // The field the silhouette is broken by, asked per fragment in the cloud's own metres, puts them
   // back.  Value alone is not enough -- the first version of this multiplied the colour by the field
   // and the cloud read as dirty concrete, because a bump you cannot see the light break over is a
-  // smudge.  So the field also tilts the normal, screen-space style: the derivative of the height
-  // across the pixels that sample it is the slope of the bump's flank, and a flank either catches
-  // the sun or turns away from it.  That is what makes it a pile of cauliflower rather than a
-  // texture map.  The finest octave rides on the colour only, and lets go past 2.5 km, where it
-  // would be less than a pixel and would shimmer as the aircraft moves.
-  float h0 = noise3(vLocal);
-  float fine = 1.0 - smoothstep(2.5, 7.0, vKm);
-  float lumps = (h0 - 0.5) + (noise3(vLocal * 2.7 + 7.0) - 0.5) * 0.45 * fine;
-  vec3 dgx = dFdx(vLocal);
-  vec3 dgy = dFdy(vLocal);
-  float dhx = dFdx(h0);
-  float dhy = dFdy(h0);
-  N = normalize(N + (cross(dgy, N) * dhx + cross(N, dgx) * dhy) * 7.5);
-  float wrap = pow(clamp(dot(N, uSun) * 0.5 + 0.5, 0.0, 1.0), 1.35);
+  // smudge.  So the field tilts the normal too, and it tilts it by the SLOPE of a bump, which is
+  // height over ground: both are one screen derivative apart here, and dividing them is what makes
+  // the tilt a property of the cloud rather than of the view.  The first version used the height
+  // across a pixel on its own, which shrinks with distance twice over -- so a cumulus kept its
+  // texture at ten kilometres and lost it at a thousand, exactly backwards, and that is where the
+  // plaster came from.
+  //
+  // Four octaves, whose amplitudes fall faster than their frequencies rise -- the small scales are
+  // there to break the light up, not to carry as much of it as the big ones.  Sharpening this field
+  // was tried and is the wrong lever: a narrow step on noise gives flat plateaus with a hard edge,
+  // which is a rock, and it throws off enough high frequency to staircase across the frame.
+  //
+  // The sample point is jittered by half a pixel first.  A procedural field asked on a pixel grid
+  // aliases into terraces that read as steps, and dithering where it is asked turns the terraces
+  // into grain the eye averages away.  One jitter vector serves every octave, because sampling at
+  // f times the rate jitters f times as much in that octave's own units, which is what it needs.
+  vec3 grx = dFdx(vLocal);
+  float px = max(length(grx), 1e-5);   // one pixel, in cells of the base octave
+  vec3 q = vLocal + (vec3(hash21(gl_FragCoord.xy), hash21(gl_FragCoord.xy + 17.3),
+    hash21(gl_FragCoord.xy + 41.7)) - 0.5) * px;
+  float w2 = octaveVis(2.3, px);
+  float w3 = octaveVis(5.1, px);
+  float w4 = octaveVis(11.0, px);
+  float det = 0.5 + ((noise3(q) - 0.5) + (noise3(q * 2.3 + 7.0) - 0.5) * 0.45 * w2
+    + (noise3(q * 5.1 + 13.0) - 0.5) * 0.16 * w3 + (noise3(q * 11.0 + 23.0) - 0.5) * 0.06 * w4)
+    / (1.0 + 0.45 * w2 + 0.16 * w3 + 0.06 * w4);
+  vec3 gry = dFdy(vLocal);
+  // The slope along the two directions this pixel's face spans.  The first runs along the ground
+  // derivative itself; the second is what is left of the other one once that is taken away, since
+  // two pixel edges are not at right angles to each other once they are on a tilted face.
+  vec3 e1 = normalize(grx - N * dot(grx, N));
+  vec3 e2 = cross(N, e1);
+  float slope1 = dFdx(det) / max(length(grx), 1e-5);
+  float slope2 = (dFdy(det) - slope1 * dot(e1, gry)) / max(dot(e2, gry), 1e-5);
+  // The bump height this tilts by, in units of the 90 m field: about twenty metres proud of its
+  // neighbour, and held to about twenty-five degrees so no hollow can throw a face clean out of the
+  // sun.  A cloud is lit softly; the day this was 0.45 of the field's height, it
+  // read as cast aluminium.
+  vec3 tilt = (e1 * slope1 + e2 * slope2) * 0.22;
+  N = normalize(N - tilt * min(1.0, 0.45 / max(length(tilt), 1e-4)));
+  float wrap = pow(clamp(dot(N, uSun) * 0.5 + 0.5, 0.0, 1.0), 1.2);
   // Cloud is a multiply-scattering medium: never black, and its terminator is soft.  A lambert cut
   // at ninety degrees is what makes a shaded sphere look like a ball and not like a cloud.
   vec3 col = mix(uShade, uSunTint, wrap);
-  // On top of the tilted normal, a crease holds its own shadow and a turret top takes a little more
-  // light -- both weighted by whether the face is lit at all, so the texture turns with the sun
-  // instead of being pasted on.
-  col *= 1.0 - 0.24 * clamp(-lumps * 1.8, 0.0, 1.0);
-  col += uSunTint * clamp(lumps * 1.8, 0.0, 1.0) * wrap * 0.16;
+  // The hollow between two lobes keeps its shadow whether or not the face is in the sun, because a
+  // hollow is shadow; the crown takes a little more light, and only in the sun.  The bright half is
+  // deliberately the weaker of the two -- an even split puts a highlight on every lobe, and a cloud
+  // has no highlight on any lobe, because it is not a balloon.
+  col *= 1.0 - 0.34 * (1.0 - smoothstep(0.18, 0.50, det)) * mix(0.45, 1.0, wrap);
+  col += uSunTint * smoothstep(0.58, 0.90, det) * wrap * 0.07;
   // A cumulus floor is in its own shadow.  How dark it is, and how far up the grey climbs, is how
   // thick the cloud is -- and that is the instrument for how hard the lift underneath is going to
   // be.  A 900 m cloud is dark for a reason; a 200 m one is not, and must not pretend to be.
   float thick = clamp(vDepth / 1000.0, 0.0, 1.0);
   float floorShade = 1.0 - smoothstep(0.0, mix(0.12, 0.5, thick), vAlt);
-  col *= 1.0 - floorShade * mix(0.16, 0.44, thick);
+  col *= 1.0 - floorShade * mix(0.30, 0.62, thick);
   // The underside is not one flat tone.  It is broken by the same lobes that broke the top, and it
   // picks up the blue of the sky beneath it, which is why a cloud base is blue-grey rather than
   // charcoal -- the first version of this floor was a uniform dark ellipse and read as a plate
@@ -764,7 +803,7 @@ void main() {
   // At the rim of a cumulus base the cloud is tens of metres thick rather than a thousand, and the
   // underside lightens toward that edge -- which is what turns a grey ellipse into the bottom of a
   // three-dimensional thing you are looking up at.
-  col += uSunTint * floorShade * smoothstep(0.30, 1.0, vRad) * 0.16;
+  col += uSunTint * floorShade * smoothstep(0.30, 1.0, vRad) * 0.11;
   // The silver edge: surface turned away from the eye and towards the sun is cloud seen through its
   // whole thickness from the side at once.  It is the brightest thing in a sky, and it is what tells
   // you where the sun is when a cloud is in front of it.
@@ -1140,12 +1179,14 @@ export function createRenderer(canvas, heightmap) {
   const CLOUD_RANGE = 45000;
   const MAX_CLOUDS = 96;
   const CLOUD_FLOATS = 10;
-  // (turn, height, kind) per vertex: the dome is a 40 x 18 grid of height strips and the floor is
-  // a fan out to the dome's own lowest ring.  `kind` is all the vertex shader needs to know about
+  // (turn, height, kind) per vertex: the dome is a 96 x 28 grid of height strips and the floor is
+  // a fan out to the dome's own lowest ring.  The count is what the pile's own lobe field needs:
+  // at 40 x 18 its two finest octaves were above the shell's sampling, so they landed as per-vertex
+  // jitter instead of as silhouette.  `kind` is all the vertex shader needs to know about
   // a vertex, because everything else about the shape is a function of its own coordinates.
   const cloudVerts = (() => {
-    const turns = 40;
-    const rings = 18;
+    const turns = 96;
+    const rings = 28;
     const out = [];
     const at = (t, h, kind) => out.push(t, h, kind);
     for (let j = 0; j < rings; j += 1) {
