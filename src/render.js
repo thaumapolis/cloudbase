@@ -48,22 +48,49 @@ export const SUN = (() => {
 const SKY_ZENITH = [0.09, 0.26, 0.47];
 const SKY_HORIZON = [0.74, 0.78, 0.82];
 
-// Forward scatter along the horizon, shared by the sky and the ground.  The sky has to paint it
-// below its own line and the terrain has to arrive at exactly it at the far edge of the clipmap,
-// because the two are one thing -- airmass -- and where they disagree the horizon stops being the
-// end of the world and becomes a seam between two paintings of it.  The first version of this had
-// the terrain fogging to a cold `uHorizon` while the sky above it carried up to 34 per cent more
-// red in the sun's azimuth, and every picture showed a pale band lying along the horizon line.
+// The airmass: one expression for what the sky looks like in a given direction, shared by the
+// shader that paints the sky and the shader that fades the far ground into it.
+//
+// Two expressions for one thing have drawn a seam here before. The first was a colour: the terrain
+// fogged to a cold `uHorizon` while the sky above it carried up to 34 per cent more red in the
+// sun's azimuth, and every picture showed a pale band along the horizon line. Sharing a scatter
+// function closed that, but it left the two shaders each *re-deriving* the sky's horizon band from
+// the same uniforms -- and the sky kept one term for itself, an added forward glare that the far
+// ground never received. Anything a probe then measures across the line is a dispute between two
+// pieces of arithmetic that were only ever agreeing by hand.
+//
+// So there is nothing left to re-derive. The terrain fades onto `airMass(vd)`, the sky paints
+// `airMass(d)`, and at the line those are the same call, so any remaining step is perspective.
+// (Worth recording what did not work: a 37-unit step measured across that line turned out not to be
+// the line at all but the base of a cloud bank thirty kilometres out, which is why a measurement
+// like that has to say which object it is standing on before it can say anything about the sky.)
 const GLSL_AIR = `
 const vec3 WARM = vec3(1.34, 1.11, 0.86);
+// The broad forward glare, in the sun's azimuth only.  Azimuthal rather than a dot with the sun
+// itself so that the sky at its own line and the ground under that line are handed the same
+// number: the sky's version is weighted by how low the ray is, and at the line that weight is one.
+const float GLARE = 0.06;
 
 float forwardScatter(vec2 dirXZ, vec2 sunXZ) {
   vec2 sd = normalize(sunXZ + vec2(1e-5));
   return pow(max(dot(normalize(dirXZ + vec2(1e-5)), sd), 0.0), 1.7);
 }
 
-vec3 airColour(vec2 dirXZ, vec2 sunXZ, vec3 horizon) {
-  return mix(horizon, horizon * WARM, forwardScatter(dirXZ, sunXZ) * 0.85);
+// The whole sky in the direction d, for the sun, zenith and horizon uniforms this shader already
+// declares.  Below the line t clamps to zero and this returns the horizon band itself, which is
+// exactly what the ground has to arrive at -- so the sky needs no special case under its own line.
+//
+// The wedge is weighted by lowness, not applied flat: pulling the whole sky toward the horizon
+// colour washed the blue out of the top half of every picture.  What the wedge adds is the warm
+// side, and only in the sun's azimuth -- on flat country with no cumulus that wedge is how you
+// know which way you are going.
+vec3 airMass(vec3 d) {
+  float t = clamp(d.y, 0.0, 1.0);
+  float fs = forwardScatter(d.xz, vec2(uSun.x, uSun.z));
+  float low = 1.0 - pow(t, 0.55);
+  vec3 col = mix(uHorizon, uZenith, pow(t, 0.42));
+  col = mix(col, uHorizon * WARM, fs * low * 0.85);
+  return col + vec3(1.0, 0.86, 0.66) * fs * fs * GLARE * low;
 }`;
 
 const VS_SKY = `#version 300 es
@@ -101,17 +128,7 @@ float vnoise(vec2 p) {
 }
 void main() {
   vec3 d = normalize(vDir);
-  float t = clamp(d.y, 0.0, 1.0);
-  vec3 col = mix(uHorizon, uZenith, pow(t, 0.42));
-  // The sky is not zonal.  Forward scatter lays a bright warm wedge along the horizon in the
-  // sun's azimuth and leaves the far side a pale cold blue-grey, and on flat country with no
-  // cumulus that wedge is how you know which way you are going.
-  vec2 sunXZ = vec2(uSun.x, uSun.z);
-  float low = 1.0 - pow(t, 0.55);
-  // Weighted by the wedge, not by lowness alone: the base gradient above already ends at
-  // uHorizon, and pulling the whole lower sky to it washed the blue out of the top half of every
-  // picture.  What the wedge adds is the warm side, and only in the sun's azimuth.
-  col = mix(col, uHorizon * WARM, forwardScatter(d.xz, sunXZ) * low * 0.85);
+  vec3 col = airMass(d);
   // Cirrus. A thermal afternoon hardly ever gives you a sky that is a pure gradient: two or three
   // times above the cumulus there is a veil of ice crystal dragged out along the wind, and it is
   // the difference between a sky and a painted backdrop. The ray is put down onto a plane a
@@ -126,17 +143,9 @@ void main() {
        * (0.30 + 0.70 * smoothstep(2.0, 7.0, uWind.z));
   col = mix(col, col * 1.46 + vec3(0.055, 0.060, 0.072), veil * 0.48);
   float s = max(dot(d, uSun), 0.0);
-  // The disc, the inner glare, and the wide warm wash that makes a west-facing sky feel late.
-  col += vec3(1.0, 0.86, 0.66) * (pow(s, 2200.0) * 6.0 + pow(s, 30.0) * 0.34 + pow(s, 4.0) * 0.13);
-  if (d.y < 0.0) {
-    // Below the line there is no ground to show, only the same airmass seen through more of it:
-    // the drawn world reaches 51 km out, so this covers the couple of degrees under the horizon
-    // and nowhere else.  It is exactly the colour the terrain converges to at its far edge, which
-    // is the whole reason this is one function rather than a colour per shader.  A second constant
-    // here -- a ground tone slightly darker than the sky's -- drew a line across every picture at
-    // the moment the clipmap ran out.
-    col = airColour(d.xz, sunXZ, uHorizon);
-  }
+  // The disc and its inner glare -- the sky's alone, because nothing on the ground is ever
+  // along the same ray as the sun. Everything about the airmass itself is in airMass now.
+  col += vec3(1.0, 0.86, 0.66) * (pow(s, 2200.0) * 6.0 + pow(s, 30.0) * 0.34);
   col += (grain(gl_FragCoord.xy) - 0.5) / 255.0;
   frag = vec4(col, 1.0);
 }`;
@@ -196,7 +205,7 @@ in float vDist;
 in vec3 vView;
 uniform vec3 uSun;
 uniform vec3 uHorizon;
-uniform vec3 uFogGround;
+uniform vec3 uZenith;      // the ground fades onto the sky, so it needs the sky's two endpoints
 uniform vec2 uField;        // the airfield
 uniform float uFieldDir;    // runway bearing
 uniform vec4 uShadow[12];   // x, z, radius, strength -- the ground each cloud is darkening
@@ -400,13 +409,31 @@ void main() {
 
   // The airfield: a mown oval, the strip, and an aiming circle, so the one place that matters can
   // be found from ten kilometres without an instrument.
+  //
+  // Two versions of this have now been looked at and both were wrong in opposite ways. The first
+  // mixed a fixed saturated green over the whole oval at full strength, and at 900 m the airfield
+  // was a flat highlighter disc with a dark stripe through it -- greener than the pasture, which is
+  // the one thing a mown field never is. The second brightened what was already underneath, and
+  // the oval disappeared into the crops it was sitting in.
+  //
+  // What a mown field actually has that a crop does not is the absence of structure. One machine
+  // keeps the whole thing at the same height, so there are no hedgerows across it, no crop rows in
+  // it, no second crop toning half of it, and no headland pale along one edge; and cut short enough
+  // to dry, it sits pale and grey-green against fields that are still growing. So the oval is a
+  // smooth, boundary-free, slightly dry patch -- and the crop texture inside it has to go, because
+  // that texture is exactly what the eye is reading as "field".
   vec2 q = P - uField;
   float cfa = cos(-uFieldDir), sfa = sin(-uFieldDir);
   vec2 qr = vec2(q.x * cfa - q.y * sfa, q.x * sfa + q.y * cfa);
   float oval = length(vec2(qr.x * 0.55, qr.y * 1.5) / 380.0);
-  col = mix(col, vec3(0.355, 0.475, 0.225), 1.0 - smoothstep(0.82, 0.99, oval));
-  float strip = (abs(qr.y) < 11.0 && abs(qr.x) < 330.0) ? 1.0 : 0.0;
-  col = mix(col, vec3(0.285, 0.345, 0.195), strip);
+  // Dry mixed-seed grass: pale, and with the blue taken out of it, mottled only by where the mower
+  // went round. It is below the palest crop in the map, so it reads as flat rather than as a glare.
+  vec3 sward = vec3(0.520, 0.515, 0.408) * (0.93 + 0.14 * vnoise(P * 0.004 + 3.3));
+  col = mix(col, sward, (1.0 - smoothstep(0.80, 1.0, oval)) * 0.85);
+  // The strip is cut shorter again and driven on, so it is a shade paler than the sward it crosses
+  // and hard on both edges -- a mown line has a crisp edge in a way no crop row does.
+  col = mix(col, sward * 1.10,
+            step(abs(qr.x), 330.0) * (1.0 - smoothstep(9.0, 11.5, abs(qr.y))) * 0.9);
   // The aiming circle is a line 190 m out and a dozen metres wide. It used to be written in units
   // of its own radius, which put the white between 500 and 800 m from the field and laid a
   // motorway across the valley floor -- the brightest thing in the picture, twice.
@@ -444,22 +471,16 @@ void main() {
   // A clear English afternoon lets you see forty kilometres, and you navigate by what you can
   // see. Fog that shuts at nine kilometres turns a landscape into a grey table.
   //
-  // The haze is the sky in that direction, not one grey constant.  The same forward scatter that
-  // brightens the sky above the sun brightens the ground towards it, and if the two disagree the
-  // horizon stops being the end of the world and becomes a line drawn across the picture.
+  // The far ground fades onto the sky in the direction you are looking -- the same call the sky
+  // shader makes, which is the only reason the line where the drawn world runs out can be
+  // perspective rather than a colour. See GLSL_AIR for the two seams this replaces.
   vec3 vd = normalize(vView);
-  vec2 sunXZ = vec2(uSun.x, uSun.z);
-  vec3 haze = mix(uFogGround, uFogGround * WARM, forwardScatter(vd.xz, sunXZ) * 0.85);
-  // Right at the horizon there is enough air in the way for the ground to simply be sky.
   float fg = 1.0 - exp(-pow(vDist / 13000.0, 1.15));
-  // ...and the last step to the sky's own colour is taken by distance, because anything gated on
-  // *depression angle* instead draws that angle: on flat country the two-degree contour is a long
-  // pale curve across the middle of the picture, running parallel to the horizon and impossible to
-  // mistake for anything but a shoreline. There is no shoreline. The convergence is left to the
-  // air, and the azimuthal warmth survives it because the far colour carries the same wedge.
-  vec3 far = mix(haze, airColour(vd.xz, sunXZ, uHorizon),
-                 clamp(1.0 - exp(-pow(vDist / 17000.0, 1.4)), 0.0, 1.0));
-  lit = mix(lit, far, clamp(fg, 0.0, 1.0));
+  // Distance, not depression angle: anything gated on the depression angle draws that angle, and
+  // on flat country the two-degree contour is a long pale curve across the middle of the picture,
+  // running parallel to the horizon and impossible to mistake for anything but a shoreline.
+  // There is no shoreline.
+  lit = mix(lit, airMass(vd), clamp(fg, 0.0, 1.0));
   frag = vec4(lit, 1.0);
 }`;
 
@@ -1042,7 +1063,7 @@ export function createRenderer(canvas, heightmap) {
   const sky = program(gl, VS_SKY, FS_SKY,
     ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uWind', 'uTime']);
   const terrain = program(gl, VS_TERRAIN, FS_TERRAIN,
-    ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uFogGround',
+    ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uZenith',
       'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark']);
   const cloud = program(gl, VS_CLOUD, FS_CLOUD,
     ['uVP', 'uCam', 'uFogFar', 'uSun', 'uSunTint', 'uShade', 'uZenith', 'uHorizon']);
@@ -1278,7 +1299,7 @@ export function createRenderer(canvas, heightmap) {
     gl.uniform3fv(terrain.u.uCam, eye);
     gl.uniform3fv(terrain.u.uSun, v.sun);
     gl.uniform3fv(terrain.u.uHorizon, SKY_HORIZON);
-    gl.uniform3f(terrain.u.uFogGround, SKY_HORIZON[0] * 0.92, SKY_HORIZON[1] * 0.94, SKY_HORIZON[2]);
+    gl.uniform3fv(terrain.u.uZenith, SKY_ZENITH);
     const shadowData = new Float32Array(48);
     const shadows = cloudShadows(v.sky.clouds, v.sun, eye, shadowData);
     gl.uniform4fv(terrain.u.uShadow, shadowData);
