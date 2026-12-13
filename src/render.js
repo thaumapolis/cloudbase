@@ -531,14 +531,20 @@ out float vKm;
 const float TAU = 6.28318531;
 ${GLSL_NOISE3}
 
-// How wide the pile is at a height.  A cumulus keeps nearly its full width from its floor up
-// through most of its depth and then closes with a ROUNDED shoulder: the radius falls as
-// sqrt(1 - h), which is a dome.  The first version of this closed as (1 - h), which is a cone, and
-// every cloud in the sky came out as a moose-dung tepee.  'tower' says how long it holds its width
-// -- a cloud whose column is still punching stands up, which is the turret a pilot aims at.
+// How wide the pile is at a height.  A cumulus closes at the top with a ROUNDED shoulder: the
+// radius falls as sqrt(1 - h), which is a dome.  The first version of this closed as (1 - h), which
+// is a cone, and every cloud in the sky came out as a moose-dung tepee.
+//
+// It also held its full width all the way down to the floor, and that turned out to be the worse
+// of the two errors: a pile that is widest at its own base is a mushroom cap sitting on a plate,
+// and a row of them along the horizon reads as packing foam, not weather. The column spreads where
+// it has slowed, so the belly is a third of the way up and the base hangs narrower under it.
+// 'tower' says how long it holds its width -- a cloud whose column is still punching stands up,
+// which is the turret a pilot aims at.
 float profile(float h, float tower) {
   float q = clamp(h, 0.0, 1.0);
-  return sqrt(max(1.0 - pow(q, mix(2.0, 3.6, tower)), 0.0));
+  float belly = mix(0.72, 1.0, smoothstep(0.0, 0.32, q));
+  return belly * sqrt(max(1.0 - pow(clamp((q - 0.16) / 0.84, 0.0, 1.0), mix(2.0, 3.6, tower)), 0.0));
 }
 
 // The lobes.  Looked up in the pile's own three dimensions rather than across (turn, height):
@@ -556,7 +562,10 @@ float lobes(vec3 p, float s, float churn) {
   return a;
 }
 
-float bumpAt(float h) { return mix(0.12, 0.62, smoothstep(0.0, 0.5, h)); }
+// The lobes are wanted at the floor as much as anywhere -- a cumulus base is cauliflower, not a
+// plane -- but they were turned down to almost nothing there, which left the bottom of every cloud
+// a smooth cylinder closed by a disc with a hard edge you could cut yourself on.
+float bumpAt(float h) { return mix(0.40, 0.62, smoothstep(0.0, 0.5, h)); }
 
 // How tall the pile is at this turn.  A cumulus is not one dome: it is a heap of turrets, each of
 // which stopped rising when its own bit of air ran out of buoyancy, so the crown is several metres
