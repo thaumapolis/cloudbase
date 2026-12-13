@@ -63,6 +63,24 @@ export function windAt(y) {
   return { x: Math.cos(bearing) * speed, z: Math.sin(bearing) * speed, speed };
 }
 
+/**
+ * Metres you can see once you are inside a cumulus. Held to the middle of the 50-200 m that
+ * aviation meteorology quotes, because the ramp is what a player feels: at 90 m a glider crosses it
+ * in three seconds, which is the sudden white they report rather than a gradual mist.
+ */
+export const CLOUD_VIS = 90;
+/**
+ * How far inside the drawn silhouette the blindness envelope sits, as a fraction of the radius.
+ *
+ * Just over 1.0 because the vertex shader's lobes push the drawn surface out past the smooth pile
+ * this measures, by up to a fifth of a radius. At 0.82 the eye travelled a hundred and fifty metres
+ * inside the cloud before anything happened, and spent them looking at the inside of a shell; at
+ * 1.05 the whiteness begins about where the drawn skin is, and on the side of a lobe that happens
+ * to be tucked in it begins some tens of metres early -- a ramp starting early reads as haze
+ * building as you come in, which is a smaller lie than a grey room.
+ */
+const BLIND_ENVELOPE = 1.05;
+
 const BUBBLE_RISE = 0.86;   // a packet climbs at a little under its own peak vertical speed
 const ENTRAIN = 0.20;       // metres of radius gained per metre of climb
 const DILUTE = 0.00028;     // per metre of climb: buoyancy spent dragging neighbours along
@@ -545,6 +563,52 @@ export class Sky {
   /** The profile this day's wind follows, so the glider and the renderer agree on it. */
   wind(alt) {
     return windAt(alt);
+  }
+
+  /**
+   * How blind an eye at this point is: 0 in clear air, 1 deep inside a cumulus.
+   *
+   * This is not an effect, it is what a cloud does to a pilot. A cumulus is a few hundred million
+   * droplets per cubic metre and the light that reaches your eye has come tens of metres, not
+   * kilometres: instrument-flying textbooks put the visibility inside at 50-200 m, and anyone who
+   * has entered one says the horizon went first and the wingtip went second. So the picture has to
+   * lose the sky here, honestly and quickly, rather than let a player fly inside a shell and steer
+   * by the inside of it.
+   *
+   * The envelope is the ellipsoid the drawn pile stands inside, taken inwards by `BLIND_ENVELOPE`
+   * so the whiteness only starts once the eye is genuinely through the shell -- the lobes the
+   * vertex shader adds reach further out than this, and starting early would fog the frame while a
+   * cumulus still hangs in front of it. How far inside is measured as the first-order distance to
+   * that ellipsoid, (1 - Q) / |grad Q|, which is exact for a sphere and within a few per cent for
+   * the axes a cumulus actually has (across over deep is 2.2 at the median, 2.8 at the worst).
+   *
+   * @returns {number} 0-1; the renderer mixes the whole frame onto cloud interior at this weight.
+   */
+  blindness(x, alt, z) {
+    let worst = 0;
+    for (const c of this.clouds) {
+      // A remnant at a fifth of its density is something you can see through, and should stay so.
+      if (c.opacity < 0.25) continue;
+      const a = c.r * BLIND_ENVELOPE;                  // m, across
+      const b = Math.max((c.top - c.base) / 2, 1);      // m, half of its own depth
+      const dx = x - c.x;
+      const dy = alt - (c.base + c.top) / 2;
+      const dz = z - c.z;
+      const q = (dx * dx + dz * dz) / (a * a) + (dy * dy) / (b * b);
+      if (q >= 1) continue;
+      const grad = 2 * Math.sqrt((dx * dx + dz * dz) / (a ** 4) + (dy * dy) / (b ** 4));
+      // On the axis of a flat ellipsoid the gradient vanishes at the centre; there the distance to
+      // the nearest surface is the half-depth, which is what the fallback says.
+      const depth = grad > 1e-9 ? (1 - q) / grad : b;
+      // Beer-Lambert towards the nearest gap, on the 90 m visibility length: what blinds you is how
+      // much cloud lies between your eye and the edge, and it saturates a few hundred metres in.
+      // `opacity` is the model's own measure of how much water is in the pile -- strength plus
+      // depth -- so it does duty as the extinction weight, and a remnant that has thinning to a
+      // tenth lets a pilot still see out of it.
+      const solid = clamp((c.opacity - 0.25) / 0.30, 0, 1);
+      worst = Math.max(worst, solid * (1 - Math.exp(-depth / CLOUD_VIS)));
+    }
+    return worst;
   }
 
   /** Where the best lift under a cloud is, for the onboarding copy and the hint arrow. */

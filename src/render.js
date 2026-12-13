@@ -22,6 +22,7 @@
  * the picture is as crisp on a phone at 3x as on a desktop, which is the whole point: a blurry
  * landscape is the cheapest way to make a real simulation look like a toy.
  */
+import { CLOUD_VIS } from './sky.js';
 import { MAP_SIZE, MAP_SAMPLES, FIELD, riverZ } from './terrain.js';
 import { perspective, lookAt, multiply } from './mats.js';
 import { clamp } from './util.js';
@@ -93,6 +94,30 @@ vec3 airMass(vec3 d) {
   return col + vec3(1.0, 0.86, 0.66) * fs * fs * GLARE * low;
 }`;
 
+/**
+ * What flying inside a cumulus does to a picture, shared by every pass that draws something at a
+ * distance. `Sky.blindness` says how blind the eye is; this says what that looks like.
+ *
+ * There is no sun, no horizon and no ground inside a cloud -- only a diffuse grey that is a little
+ * brighter on whichever side of you the sun is, because droplets scatter forward more than back and
+ * the brightest part of a whiteout is always the side you are flying towards it from. The floor of
+ * it is not white: an overcast interior reads as pale slate, and a pure 1.0 here burns the HUD's
+ * contrast away and looks like a missing texture rather than like weather.
+ */
+const GLSL_BLIND = `
+// The one visibility length, taken from CLOUD_VIS in sky.js so the two cannot drift.
+const float BLIND_VIS = ${CLOUD_VIS.toFixed(1)};
+
+vec3 blindTint(vec3 dir, vec3 sun) {
+  float toSun = pow(max(dot(dir, sun), 0.0), 2.2);
+  return mix(vec3(0.82, 0.85, 0.89), vec3(0.99, 0.98, 0.95), toSun);
+}
+
+vec3 blindMix(vec3 col, vec3 dir, vec3 sun, float blind) {
+  return mix(col, blindTint(dir, sun), clamp(blind, 0.0, 1.0));
+}
+`;
+
 const VS_SKY = `#version 300 es
 layout(location = 0) in vec2 aQuad;
 uniform vec3 uRight;
@@ -115,6 +140,8 @@ uniform vec3 uHorizon;
 ${GLSL_AIR}
 uniform vec3 uWind;   // the wind the veil is stretched by: x, z, speed
 uniform float uTime;
+uniform float uBlind;   // Sky.blindness at the eye -- see GLSL_BLIND
+${GLSL_BLIND}
 out vec4 frag;
 float grain(vec2 p) {
   return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
@@ -161,6 +188,7 @@ void main() {
   // The disc and its inner glare -- the sky's alone, because nothing on the ground is ever
   // along the same ray as the sun. Everything about the airmass itself is in airMass now.
   col += vec3(1.0, 0.86, 0.66) * (pow(s, 2200.0) * 6.0 + pow(s, 30.0) * 0.34);
+  col = blindMix(col, d, uSun, uBlind);
   col += (grain(gl_FragCoord.xy) - 0.5) / 255.0;
   frag = vec4(col, 1.0);
 }`;
@@ -226,6 +254,8 @@ uniform float uFieldDir;    // runway bearing
 uniform vec4 uShadow[12];   // x, z, radius, strength -- the ground each cloud is darkening
 uniform int uShadowCount;
 uniform vec3 uMark;         // x, z, 1.0 when a turnpoint is on the ground below
+uniform float uBlind;       // Sky.blindness at the eye -- see GLSL_BLIND
+${GLSL_BLIND}
 out vec4 frag;
 
 float hash(vec2 p) {
@@ -496,6 +526,9 @@ void main() {
   // running parallel to the horizon and impossible to mistake for anything but a shoreline.
   // There is no shoreline.
   lit = mix(lit, airMass(vd), clamp(fg, 0.0, 1.0));
+  // The ground goes the same way the sky does, because in cloud it is not a distance you can see
+  // but a distance you have. Same weight, same grey, one less thing to mistake for the horizon.
+  lit = blindMix(lit, vd, uSun, uBlind);
   frag = vec4(lit, 1.0);
 }`;
 
@@ -722,8 +755,10 @@ uniform vec3 uSunTint;
 uniform vec3 uShade;
 uniform vec3 uZenith;
 uniform vec3 uHorizon;
+uniform float uBlind;   // Sky.blindness at the eye -- see GLSL_BLIND
 out vec4 frag;
 ${GLSL_NOISE3}
+${GLSL_BLIND}
 
 float hash21(vec2 q) {
   q = fract(q * vec2(123.34, 456.21));
@@ -845,7 +880,22 @@ void main() {
   // rather than into one flat haze colour: a thin cloud forty degrees up has to dissolve into blue,
   // or a sky full of evaporating cumulus comes out spotted with grey wads.
   vec3 sky = mix(uHorizon, uZenith, pow(clamp(ray.y, 0.0, 1.0), 0.42));
-  col = mix(col, sky, clamp(vFog, 0.0, 1.0));
+  // The margin of a cumulus base is not a chord.  The floor is walled off in places and thin in
+  // others, and what a pilot sees along its edge is that rag, not a circle -- which is why the base
+  // used to read as the one drawn shape in this sky: a dark ellipse closed by a line straighter than
+  // anything else on screen, harder than the sky beside it.  The rag that already breaks the
+  // underside's tone is therefore asked to decide whether this rim pixel is cloud or sky, and only
+  // at the margin (floorShade says the bottom of a pile, vRad says how near its edge).  The crown
+  // keeps its silhouette whole, because that edge is what tells you where a cloud is at ten
+  // kilometres; the base gives up a line and gets back the ragged hem a real one has.
+  float hem = floorShade * smoothstep(0.58, 1.0, vRad) * (1.0 - smoothstep(0.28, 0.60, rag));
+  // Only where the sky is genuinely what this pixel would show without the cloud.  The pass is
+  // opaque -- one fragment, no alpha, nothing behind it in the buffer to blend with -- so mixing
+  // toward sky colour is only honest when the ray actually leaves the ground: a base BELOW the
+  // eye hangs its hem over fields and would be punched full of blue holes.  A base you look UP at
+  // is the case that matters, because that is the only angle a cumulus floor is ever seen from.
+  float aboveEye = smoothstep(-0.01, 0.05, ray.y);
+  col = mix(col, sky, clamp(vFog + hem * aboveEye * 0.85, 0.0, 1.0));
   // How much of a BODY this pile has, out of how wide it is for its depth.  A cumulus ends on a
   // line you could cut yourself on -- that edge is most of what tells you where a cloud is at ten
   // kilometres, and it stays.  Something six times wider than it is deep is a veil, and a veil drawn
@@ -855,6 +905,18 @@ void main() {
   float body = 1.0 - smoothstep(2.4, 5.6, vSpread);   // the fed distribution ends at 2.8
   float outline = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 1.6);
   col = mix(sky, col, clamp(vThin, 0.0, 1.0) * mix(1.0, 1.0 - 0.92 * outline, 1.0 - body));
+  // Once the eye is inside, the inside of the shell is the wrong thing to show: the far wall is
+  // nine tens-of-metres away, not one, and the surface between is droplets. This is what stops
+  // flying into a cumulus painting the faceted grey room this used to.
+  // From the inside, a cumulus is not a surface at all -- it is the medium the eye is standing in.
+  // The shell has to be double-sided for a dissolving edge to work, and every backface in it used
+  // to be drawn as a flat grey wall with straight edges, which is what a player met for the second
+  // or two between the cloud's skin and the whiteness. Light leaving a point inside has this much
+  // of left: exp(-range / visibility), the same law Sky.blindness asks of the eye, asked here of
+  // the fragment. So the far wall simply is not there, near ones fade as you come at them, and
+  // body keeps the term off the flat remnants, whose see-through edges are the thing itself.
+  float inner = smoothstep(0.0, 0.30, dot(N, ray)) * body * (1.0 - exp(-length(vView) / BLIND_VIS));
+  col = blindMix(col, ray, uSun, uBlind + inner);
   frag = vec4(col, 1.0);
 }`;
 
@@ -886,6 +948,7 @@ uniform vec3 uFogGround;
 uniform float uFog;
 uniform float uAlpha;
 uniform float uUnlit;
+uniform float uBlind;   // attenuated by this object's own range: see Sky.blindness
 out vec4 frag;
 void main() {
   vec3 col = uTints[int(vTint + 0.5)];
@@ -898,6 +961,10 @@ void main() {
   // beacon is made of is light, so the marker asks to skip the lighting and keep only the fog.
   lit = mix(lit, col, uUnlit);
   lit = mix(lit, uFogGround, clamp(uFog, 0.0, 1.0));
+  // No direction term here, because the only two things this pass draws are the glider a few
+  // metres away and a beacon kilometres away -- and the caller has already folded range into the
+  // weight, which is what lets the wingtip stay visible after the horizon has gone.
+  lit = mix(lit, vec3(0.86, 0.88, 0.92), clamp(uBlind, 0.0, 1.0));
   // A light taper with height -- the crown still has to survive against clean sky at the horizon,
   // where a beacon that faded out before the top is a smudge on the ground line -- and a flare at
   // the foot, because a marker you are steering to has to say where it lands. Seen from low over
@@ -1163,14 +1230,16 @@ export function createRenderer(canvas, heightmap) {
   if (gl === null) throw new Error('WebGL2 is not available in this browser');
 
   const sky = program(gl, VS_SKY, FS_SKY,
-    ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uWind', 'uTime']);
+    ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uWind', 'uTime',
+      'uBlind']);
   const terrain = program(gl, VS_TERRAIN, FS_TERRAIN,
     ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uZenith',
-      'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark']);
+      'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark', 'uBlind']);
   const cloud = program(gl, VS_CLOUD, FS_CLOUD,
-    ['uVP', 'uCam', 'uFogFar', 'uSun', 'uSunTint', 'uShade', 'uZenith', 'uHorizon']);
+    ['uVP', 'uCam', 'uFogFar', 'uSun', 'uSunTint', 'uShade', 'uZenith', 'uHorizon', 'uBlind']);
   const mesh = program(gl, VS_MESH, FS_MESH,
-    ['uVP', 'uModel', 'uFadeH', 'uUnlit', 'uSun', 'uTints', 'uFogGround', 'uFog', 'uAlpha']);
+    ['uVP', 'uModel', 'uFadeH', 'uUnlit', 'uSun', 'uTints', 'uFogGround', 'uFog', 'uAlpha',
+      'uBlind']);
 
   // --- buffers
   const quadBuf = gl.createBuffer();
@@ -1339,6 +1408,13 @@ export function createRenderer(canvas, heightmap) {
   }
 
   function draw(v) {
+    // How blind the eye is, decided by the model (Sky.blindness) rather than guessed here, and
+    // carried to every pass: a weight that reached the sky but not the ground would leave a
+    // horizon standing inside a cloud, which is the one thing being taken away.
+    if (!Number.isFinite(v.blind)) {
+      throw new TypeError(`draw() needs a blind weight, got ${String(v.blind)}`);
+    }
+    const blind = clamp(v.blind, 0, 1);
     const w = canvas.width;
     const h = canvas.height;
     gl.viewport(0, 0, w, h);
@@ -1388,6 +1464,7 @@ export function createRenderer(canvas, heightmap) {
     gl.uniform3fv(sky.u.uHorizon, SKY_HORIZON);
     gl.uniform3f(sky.u.uWind, v.wind.x, v.wind.z, Math.hypot(v.wind.x, v.wind.z));
     gl.uniform1f(sky.u.uTime, v.time);
+    gl.uniform1f(sky.u.uBlind, blind);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     // --- terrain
@@ -1408,6 +1485,7 @@ export function createRenderer(canvas, heightmap) {
     const shadows = cloudShadows(v.sky.clouds, v.sun, eye, shadowData);
     gl.uniform4fv(terrain.u.uShadow, shadowData);
     gl.uniform1i(terrain.u.uShadowCount, shadows);
+    gl.uniform1f(terrain.u.uBlind, blind);
     gl.uniform2f(terrain.u.uField, FIELD.x, FIELD.z);
     gl.uniform1f(terrain.u.uFieldDir, FIELD.runwayBearing);
     const mark = v.markers !== undefined && v.markers.length > 0 ? v.markers[0] : null;
@@ -1448,6 +1526,7 @@ export function createRenderer(canvas, heightmap) {
       gl.uniform3fv(mesh.u.uSun, v.sun);
       gl.uniform3f(mesh.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
       gl.uniform1f(mesh.u.uAlpha, 0.18);
+      gl.uniform1f(mesh.u.uBlind, blind);
       gl.uniform1f(mesh.u.uFadeH, 520);
       gl.uniform1f(mesh.u.uUnlit, 1);
       gl.enable(gl.BLEND);
@@ -1493,6 +1572,7 @@ export function createRenderer(canvas, heightmap) {
       gl.uniform3f(cloud.u.uShade, 0.375, 0.44, 0.55);
       gl.uniform3fv(cloud.u.uZenith, SKY_ZENITH);
       gl.uniform3fv(cloud.u.uHorizon, SKY_HORIZON);
+      gl.uniform1f(cloud.u.uBlind, blind);
       gl.bindVertexArray(cloudVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, cloudBuf);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, cloudData.subarray(0, n * CLOUD_FLOATS));
@@ -1547,6 +1627,11 @@ export function createRenderer(canvas, heightmap) {
     gl.uniform3f(mesh.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
     const dship = Math.hypot(g.x - eye[0], g.y - eye[1], g.z - eye[2]);
     gl.uniform1f(mesh.u.uFog, clamp(1 - Math.exp(-Math.pow(dship / 9500, 1.7)), 0, 1));
+    // The glider is 40 m away rather than at infinity, and 40 m is not nothing when the visibility
+    // is 90 m: contrast falls as exp(-range / CLOUD_VIS), so the wing you are flying stays readable
+    // a moment after the horizon has gone. That order -- sky first, then the wing -- is what
+    // training says a cloud entry feels like.
+    gl.uniform1f(mesh.u.uBlind, blind * Math.exp(-dship / CLOUD_VIS));
     gl.uniform1f(mesh.u.uFadeH, 1e5);
     gl.uniform1f(mesh.u.uUnlit, 0);
     gl.uniform1f(mesh.u.uAlpha, 1);

@@ -189,6 +189,41 @@ assert.ok(median(hint) < median(working) && median(working) < median(strong),
   `the field is a step, not a gradient: ${(median(hint) / 1000).toFixed(1)} / ${(median(working) / 1000).toFixed(1)}`
   + ` / ${(median(strong) / 1000).toFixed(1)} km to +0.05 / +0.3 / +1.0 m/s`);
 
+// --- what flying INTO one of them does to your sight -------------------------------------------
+// A cloud is not only a place where lift is; it is a place where the horizon stops existing, and
+// the renderer whiten the whole frame by this number. Three things had to be measured rather than
+// looked at, because each has a failure that is invisible in a still frame.
+const tallest = [...fed].sort((a, b) => b.opacity * (b.top - b.base) - a.opacity * (a.top - a.base))[0];
+const mid = (tallest.base + tallest.top) / 2;
+const blindCentre = sky.blindness(tallest.x, mid, tallest.z);
+assert.ok(blindCentre >= 0.95,
+  `the heart of the biggest cloud in the sky (${tallest.opacity.toFixed(2)} dense, `
+  + `${(tallest.top - tallest.base).toFixed(0)} m deep) is only ${blindCentre.toFixed(2)} blind`);
+// Outside the drawn edge there is nothing to see through, so the whiteness must not have started.
+// Half a radius beyond the cloud is beyond the silhouette of a pile whose widest point is 1.0 r.
+const outside = sky.blindness(tallest.x + tallest.r * 1.5, mid, tallest.z);
+assert.equal(outside, 0, `${outside.toFixed(2)} blind 1.5 radii outside a cloud`);
+// A ramp, not a step: the frame has to whiten over tens of metres, and a binary envelope would
+// cut from blue to grey in one tenth of a second at 40 m/s.
+const ramp = [];
+for (let f = 1.4; f >= 0; f -= 0.05) ramp.push(sky.blindness(tallest.x + tallest.r * f, mid, tallest.z));
+for (let i = 1; i < ramp.length; i += 1) {
+  assert.ok(ramp[i] >= ramp[i - 1] - 1e-9,
+    `the entry ramp goes backwards at ${(1.4 - i * 0.05).toFixed(2)} radii: ${ramp[i - 1].toFixed(2)} to ${ramp[i].toFixed(2)}`);
+}
+const first = ramp.findIndex((b) => b > 0);
+assert.ok(first > 0, 'the whiteness starts at the silhouette with nothing in front of it');
+assert.ok(ramp[first] < 0.4, `it starts at ${ramp[first].toFixed(2)}, which is a step, not a ramp`);
+assert.ok(ramp[ramp.length - 4] > 0.9,
+  `the ramp has not reached whiteness by the centre: ${ramp[ramp.length - 4].toFixed(2)}`);
+// Underneath, you are in the clear: the floor of a cumulus is where the lift is, and a pilot spends
+// the game looking up at it from 400 m below with the whole landscape still in view.
+assert.equal(sky.blindness(tallest.x, tallest.base - 400, tallest.z), 0,
+  'the air 400 m under a cloud base is blind: the game would white out under the lift itself');
+// And the frame the game opens with is clear air over the airfield, whatever the day's clouds do.
+assert.ok(sky.blindness(FIELD.x, 900, FIELD.z) < 0.05,
+  'the opening frame is partly whitened -- the first picture of the game is a cloud interior');
+
 // Which bases, and where they are: the fed ones are on the level by the assertion above, and the
 // cut-off ones are off it by the one below it -- printing "all at 1250" would have been a lie by
 // the time this line ran twice.
@@ -200,3 +235,7 @@ console.log(`sky: ${sky.clouds.length} clouds -- ${live.length} bases on the ${L
   + `${Math.round(mean(drift.map((g) => g.d)))} m downwind; ridge +${mean(windward).toFixed(2)}`
   + ` m/s against ${SUBSIDENCE} in the lee; +0.05/+0.3/+1.0 m/s a median of `
   + `${(median(hint) / 1000).toFixed(1)}/${(median(working) / 1000).toFixed(1)}/${(median(strong) / 1000).toFixed(1)} km off a line across open ground`);
+const full = ramp.findIndex((b) => b > 0.9);
+console.log(`sky: a cumulus interior blinds to ${blindCentre.toFixed(2)}; walking in from clear air `
+  + `the whiteness starts and is total within ${((full - first) * 0.05 * tallest.r).toFixed(0)} m; `
+  + 'the airfield opens clear');

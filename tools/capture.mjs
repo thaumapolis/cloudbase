@@ -44,6 +44,13 @@ const POSES = [
     claim: 'a small phone held upright: every card either fits or says it has more below' },
   { name: 'landscape', width: 844, height: 390, dsf: 2, touch: true, seconds: 10,
     claim: 'the same phone turned sideways, where the vertical is the tight axis' },
+  // The frame a player reaches the moment they climb through a base, and the one state this project
+  // used to render as the faceted inside of a shell. It is a pose rather than a flight because a
+  // launched glider starts 350 m under the condensation level and a glide takes it further down;
+  // `inCloud` puts the ship where a thermal would have, and every assertion below is still read
+  // from the model and the painted frame.
+  { name: 'incloud', width: 1440, height: 900, seconds: 8, inCloud: true,
+    claim: 'inside a cumulus: no horizon, no ground, and the instruments saying what to do' },
 ];
 
 for (const pose of POSES) {
@@ -100,6 +107,28 @@ for (const pose of POSES) {
   // the first animation frame the bar still says what the boot markup says, and the first picture
   // of the game was a card headed "You have 900 metres" sitting over a panel reading 0.
   const state = await page.evaluate((n) => window.cloudbase.step(n), pose.seconds);
+  if (pose.inCloud === true) {
+    // Two seconds, no more: it is what the camera needs to catch up with the teleport, and the
+    // pill that explains the situation says it for eight. Rendering each step is the point --
+    // `world.blind` is measured by the frame that is painted, not by a hook.
+    const settled = await page.evaluate(() => {
+      const w = window.cloudbase.world;
+      const t = [...w.sky.clouds]
+        .sort((a, b) => b.opacity * (b.top - b.base) - a.opacity * (a.top - a.base))[0];
+      const g = w.glider;
+      g.x = t.x;
+      g.z = t.z;
+      g.alt = (t.base + t.top) / 2;
+      for (let i = 0; i < 4; i += 1) window.cloudbase.step(0.5);
+      window.cloudbase.shipFrame();
+      return window.cloudbase.state();
+    });
+    // The frame is two seconds later than the pose's own launch, and saying so here keeps the
+    // clock check above honest instead of merely satisfied.
+    if (Math.abs(settled.t - (pose.seconds + 2)) > 1e-6) {
+      errors.push(`the cloud pose ran to ${settled.t.toFixed(3)} s, not ${pose.seconds + 2} s`);
+    }
+  }
   // The clock is the proof that the pose is the pose: `step(n)` from a launched day 0 lands on
   // n seconds and nowhere else, so any stray frame that ran between the calls shows up here
   // rather than as a golden nobody can reproduce.
@@ -223,7 +252,8 @@ for (const pose of POSES) {
       const f = window.cloudbase.shipFrame();
       const panel = document.getElementById('need').textContent.trim();
       return { ...f, panel, hint: document.getElementById('hint').textContent.trim(),
-        alt: document.getElementById('alt').textContent, day: document.getElementById('day').textContent };
+        alt: document.getElementById('alt').textContent, day: document.getElementById('day').textContent,
+        blind: window.cloudbase.world.blind };
     });
     const out = [seen.centre, seen.left, seen.right]
       .filter((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y)
@@ -237,14 +267,32 @@ for (const pose of POSES) {
     if (pose.name === 'cruise' && !/to spare/.test(seen.panel)) {
       errors.push(`the opening surplus reads "${seen.panel}"`);
     }
-    if (pose.touch && !/^drag anywhere/.test(seen.hint)) {
-      errors.push(`a touch device is told "${seen.hint}"`);
-    }
-    if (!pose.touch && !/^arrow keys/.test(seen.hint)) {
-      errors.push(`a keyboard device is told "${seen.hint}"`);
+    // The line in the corner says how to fly -- unless the model itself says the eye is inside a
+    // cloud, in which case what it has to say instead is that.
+    const controls = pose.touch ? /^drag anywhere/ : /^arrow keys/;
+    if (!controls.test(seen.hint) && seen.blind <= 0.5) {
+      errors.push(`a ${pose.touch ? 'touch' : 'keyboard'} device is told "${seen.hint}"`);
     }
     console.log(`  ${seen.alt} m, day ${seen.day}, "${seen.panel}", ship at`
       + ` x ${seen.centre.x} y ${seen.centre.y}, tips ${seen.left.x}/${seen.right.x}`);
+  }
+
+  if (pose.inCloud === true) {
+    const seen = await page.evaluate(() => ({
+      blind: window.cloudbase.world.blind,
+      hint: document.getElementById('hint').textContent.trim(),
+      pill: document.getElementById('caption').classList.contains('show')
+        ? document.getElementById('caption').textContent.trim() : '',
+      agl: window.cloudbase.state().agl,
+    }));
+    // The measurement, not the look: if the model does not believe the eye is in a cloud, the
+    // white frame below is a bug in the renderer being photographed as a feature.
+    if (seen.blind < 0.9) errors.push(`the model calls this frame only ${seen.blind.toFixed(2)} blind`);
+    if (!/^in cloud/.test(seen.hint)) errors.push(`the bottom line says "${seen.hint}"`);
+    if (!/variometer/.test(seen.pill)) {
+      errors.push(`entering cloud left the player with "${seen.pill || 'no explanation'}"`);
+    }
+    console.log(`  blind ${seen.blind.toFixed(2)} at ${Math.round(seen.agl)} m, pill "${seen.pill}"`);
   }
 
   const shot = await page.screenshot({ type: 'png' });

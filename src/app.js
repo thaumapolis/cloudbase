@@ -39,6 +39,10 @@ export const world = {
   expectedClimb: 1.6,
   recentLift: 0,
   caption: '',
+  /** How blind the eye is this frame, 0-1. `Sky.blindness` measures it; the HUD reads it back. */
+  blind: 0,
+  /** Edge trigger, so entering cloud is announced once and not every frame you are in it. */
+  inCloud: false,
   captionUntil: 0,
   landed: null,
   stats: { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 },
@@ -48,6 +52,10 @@ export const world = {
 };
 
 const id = (n) => document.getElementById(n);
+/** The two things the bottom-right line ever says. `HINT.cloud` replaces the controls while the
+ * sky itself is the thing that has gone, and `hud()` puts the controls back on exit. */
+const HINT = { fly: '', cloud: 'in cloud — flying on the instruments' };
+
 const dom = {};
 
 function say(text, seconds) {
@@ -273,6 +281,7 @@ function instruments() {
 function hud() {
   const g = world.glider;
   if (g === null) return;
+  dom.hint.textContent = world.blind > 0.5 ? HINT.cloud : HINT.fly;
   const mark = activeMark(world.task);
   const d = distanceTo(g.x, g.z, mark);
   const { flySpeed, markBearing, need } = instruments();
@@ -434,6 +443,16 @@ function frame(now) {
 function renderFrame() {
   const g = world.glider;
   const view = camView();
+  // What the air round the eye is doing to sight. The eye, not the ship: the camera hangs 40 m
+  // behind, and at a 90 m visibility that is the difference between a horizon and none.
+  const blind = world.sky === null ? 0 : world.sky.blindness(view.eye[0], view.eye[1], view.eye[2]);
+  if (blind > 0.5 && !world.inCloud) {
+    world.inCloud = true;
+    say('Inside the cloud — there is no horizon here. Fly the variometer until the wingtip finds the sky again.', 8);
+  } else if (blind < 0.3 && world.inCloud) {
+    world.inCloud = false;
+  }
+  world.blind = blind;
   const markers = [];
   if (world.task !== null && !world.task.done) {
     const m = activeMark(world.task);
@@ -451,6 +470,7 @@ function renderFrame() {
     wind: windAt(LCL + 1000),
     glider: { x: g.x, y: g.alt, z: g.z, heading: g.heading, gamma: g.gamma, bank: g.bank },
     markers,
+    blind,
   });
 }
 
@@ -484,8 +504,9 @@ function main() {
   launch(0);
   // The one line of control help. What a person has to press depends on what they are holding, and
   // on a phone "arrow keys" is a sentence about somebody else's device.
-  dom.hint.textContent = window.matchMedia('(pointer: coarse)').matches
+  HINT.fly = window.matchMedia('(pointer: coarse)').matches
     ? 'drag anywhere to fly' : 'arrow keys to fly';
+  dom.hint.textContent = HINT.fly;
 
   document.addEventListener('keydown', (e) => {
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
