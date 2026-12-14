@@ -36,6 +36,52 @@ export function writeGolden(root, name, bytes) {
 }
 
 /**
+ * How much of the horizon survives in a painted frame, in levels of luminance.
+ *
+ * Luminance is averaged all the way across the frame first, which keeps an edge that runs with the
+ * horizon and washes out the texture of ground and cloud, and the search is confined to the band
+ * where nothing is drawn over the picture: the instruments sit along the top, the caption pill and
+ * the controls line along the bottom, and the first version of this measured the pill at 66 levels
+ * and reported a crisp horizon inside a cumulus.
+ *
+ * Three levels is the floor of what an eye picks out across a flat field, so a step under that is a
+ * horizon that is not there, and this is how the words the app prints about it get checked.
+ */
+export async function horizonStep(page, shot) {
+  return page.evaluate(async (data) => {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('could not decode a PNG'));
+      i.src = `data:image/png;base64,${data}`;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const g2 = canvas.getContext('2d');
+    g2.drawImage(img, 0, 0);
+    const d = g2.getImageData(0, 0, img.width, img.height).data;
+    const row = new Float64Array(img.height);
+    for (let y = 0; y < img.height; y += 1) {
+      let sum = 0;
+      let n = 0;
+      for (let x = 80; x < img.width - 80; x += 7) {
+        const i = (y * img.width + x) * 4;
+        sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+        n += 1;
+      }
+      row[y] = sum / n;
+    }
+    let best = { step: 0, row: 0 };
+    for (let y = Math.round(img.height * 0.28); y < Math.round(img.height * 0.78); y += 1) {
+      const s = Math.abs(row[Math.min(y + 4, img.height - 1)] - row[Math.max(y - 4, 0)]);
+      if (s > best.step) best = { step: s, row: y };
+    }
+    return best;
+  }, shot.toString('base64'));
+}
+
+/**
  * Compare a shot against its baseline through a page in the same browser that painted it.
  *
  * `maxDiffFraction` is not a licence to accept a large change. Font hinting and

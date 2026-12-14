@@ -15,7 +15,8 @@
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { compareGolden, goldenFile, writeGolden } from './golden.mjs';
+import { compareGolden, goldenFile, horizonStep, writeGolden } from './golden.mjs';
+import { BLIND_ENVELOPE } from '../src/sky.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHOTS = path.join(ROOT, '.tmp', 'shots');
@@ -49,8 +50,23 @@ const POSES = [
   // launched glider starts 350 m under the condensation level and a glide takes it further down;
   // `inCloud` puts the ship where a thermal would have, and every assertion below is still read
   // from the model and the painted frame.
-  { name: 'incloud', width: 1440, height: 900, seconds: 8, inCloud: true,
+  { name: 'incloud', width: 1440, height: 900, seconds: 8, inCloud: 0, horizon: [0, 3],
     claim: 'inside a cumulus: no horizon, no ground, and the instruments saying what to do' },
+  // Flown OUT of the same pile, and stopped where the model still calls the eye blind. The two
+  // directions are not the same sky and this frame is the proof, read off the painted picture:
+  // flying INTO a cumulus the horizon ahead is gone by blindness 0.3 and stays under 3.5 levels all
+  // the way in (measured at eleven points along one approach), while flying OUT at blindness 0.58
+  // the same line is back at seven -- faint, but the horizon a pilot steers on. So "blind" in this
+  // game means "what is ahead has gone", not "the frame is white", and this is the pose that says
+  // so. Placed just outside the envelope and walked outward, because blindness is measured at the
+  // eye and the chase camera hangs 40 m behind the ship.
+  //
+  // What this pose deliberately does NOT claim is the caption. The warning lives eight seconds and
+  // the saturated core of a cumulus is hundreds of metres across: a pilot who flew deep in cannot be
+  // out that fast, so the exit is flown here in silence, which is what the game actually does.
+  { name: 'margin', width: 1440, height: 900, seconds: 8, inCloud: 1.06, blindTo: [0.52, 0.62],
+    horizon: [5, 10],
+    claim: 'leaving a cumulus: the model calls the eye blind and the horizon is already back' },
 ];
 
 for (const pose of POSES) {
@@ -107,26 +123,57 @@ for (const pose of POSES) {
   // the first animation frame the bar still says what the boot markup says, and the first picture
   // of the game was a card headed "You have 900 metres" sitting over a panel reading 0.
   const state = await page.evaluate((n) => window.cloudbase.step(n), pose.seconds);
-  if (pose.inCloud === true) {
+  let settledWalk = '0';
+  if (typeof pose.inCloud === 'number') {
     // Two seconds, no more: it is what the camera needs to catch up with the teleport, and the
     // pill that explains the situation says it for eight. Rendering each step is the point --
     // `world.blind` is measured by the frame that is painted, not by a hook.
-    const settled = await page.evaluate(() => {
+    const settled = await page.evaluate(([depth, blindTo, envelope]) => {
       const w = window.cloudbase.world;
       const t = [...w.sky.clouds]
         .sort((a, b) => b.opacity * (b.top - b.base) - a.opacity * (a.top - a.base))[0];
       const g = w.glider;
-      g.x = t.x;
+      // Placed on the pile's own +x axis, at a fraction of the blindness envelope: 0 is the middle,
+      // 1 is the boundary. The envelope is the ellipsoid sky.js measures with, so the fraction means
+      // the same thing wherever a pile happens to be.
+      g.x = t.x + t.r * envelope * depth;
       g.z = t.z;
       g.alt = (t.base + t.top) / 2;
+      // Pointed away from the pile, because the frame is the way out.
+      if (blindTo !== null) g.heading = 0;
       for (let i = 0; i < 4; i += 1) window.cloudbase.step(0.5);
+      // Then fly until the model calls the frame as blind as the pose asks.
+      let extra = 0;
+      while (blindTo !== null && w.blind > blindTo[1] && extra < 20) {
+        window.cloudbase.step(0.2);
+        extra += 0.2;
+      }
       window.cloudbase.shipFrame();
-      return window.cloudbase.state();
-    });
-    // The frame is two seconds later than the pose's own launch, and saying so here keeps the
-    // clock check above honest instead of merely satisfied.
-    if (Math.abs(settled.t - (pose.seconds + 2)) > 1e-6) {
-      errors.push(`the cloud pose ran to ${settled.t.toFixed(3)} s, not ${pose.seconds + 2} s`);
+      return { state: window.cloudbase.state(), extra, blind: w.blind,
+        off: Math.hypot(g.x - t.x, g.z - t.z), radius: t.r,
+        until: w.captionUntil - w.time, said: w.caption };
+    }, [pose.inCloud, pose.blindTo ?? null, BLIND_ENVELOPE]);
+    // The frame is later than the pose's own launch by the settle plus whatever the walk-out cost,
+    // and saying so here keeps the clock check below honest instead of merely satisfied.
+    settledWalk = settled.extra.toFixed(1);
+    const at = pose.seconds + 2 + settled.extra;
+    if (Math.abs(settled.state.t - at) > 1e-5) {
+      errors.push(`the cloud pose ran to ${settled.state.t.toFixed(3)} s, not ${at.toFixed(1)} s`);
+    }
+    if (pose.blindTo !== undefined) {
+      if (settled.blind < pose.blindTo[0] || settled.blind > pose.blindTo[1]) {
+        errors.push(`flying into the cloud stopped at blindness ${settled.blind.toFixed(2)}`
+          + `, outside the ${pose.blindTo.join('-')} this pose asks for`);
+      }
+      // And still at the pile it was aimed at. The day has forty-odd clouds, so "blind" on its own
+      // could be somebody else's, and a frame fogged by the wrong pile would look just as plausible.
+      // Fifteen per cent of slack because an exit pose flies the ship past the boundary while its
+      // own chase camera is still reading the air inside it; a frame that had drifted to a different
+      // cumulus is kilometres out, so this still says which one the picture belongs to.
+      if (settled.off > settled.radius * BLIND_ENVELOPE * 1.15) {
+        errors.push(`the margin pose is ${Math.round(settled.off)} m from the cloud it was placed`
+          + ` at, outside its blindness envelope of ${Math.round(settled.radius * BLIND_ENVELOPE)} m`);
+      }
     }
   }
   // The clock is the proof that the pose is the pose: `step(n)` from a launched day 0 lands on
@@ -277,7 +324,7 @@ for (const pose of POSES) {
       + ` x ${seen.centre.x} y ${seen.centre.y}, tips ${seen.left.x}/${seen.right.x}`);
   }
 
-  if (pose.inCloud === true) {
+  if (typeof pose.inCloud === 'number') {
     const seen = await page.evaluate(() => ({
       blind: window.cloudbase.world.blind,
       hint: document.getElementById('hint').textContent.trim(),
@@ -287,15 +334,38 @@ for (const pose of POSES) {
     }));
     // The measurement, not the look: if the model does not believe the eye is in a cloud, the
     // white frame below is a bug in the renderer being photographed as a feature.
-    if (seen.blind < 0.9) errors.push(`the model calls this frame only ${seen.blind.toFixed(2)} blind`);
-    if (!/^in cloud/.test(seen.hint)) errors.push(`the bottom line says "${seen.hint}"`);
-    if (!/variometer/.test(seen.pill)) {
-      errors.push(`entering cloud left the player with "${seen.pill || 'no explanation'}"`);
+    if (pose.blindTo === undefined) {
+      if (seen.blind < 0.9) {
+        errors.push(`the model calls this frame only ${seen.blind.toFixed(2)} blind`);
+      }
     }
-    console.log(`  blind ${seen.blind.toFixed(2)} at ${Math.round(seen.agl)} m, pill "${seen.pill}"`);
+    // The state line, which like blindness itself does not expire: while the model calls the eye
+    // blind the bottom of the screen has to say the instruments are what you are flying on.
+    if (!/^in cloud/.test(seen.hint)) errors.push(`the bottom line says "${seen.hint}"`);
+    if (pose.blindTo === undefined) {
+      if (!/variometer/.test(seen.pill)) {
+        errors.push(`entering cloud left the player with "${seen.pill || 'no explanation'}"`);
+      }
+    }
+    // Printed rather than asserted for the margin pose: what is on screen there is whatever the
+    // eight-second caption happens to be, and the claim below is about the horizon, not the words.
+    console.log(`  blind ${seen.blind.toFixed(2)} at ${Math.round(seen.agl)} m, pill "${seen.pill}"`
+      + ` | ${settledWalk}s flown out`);
   }
 
   const shot = await page.screenshot({ type: 'png' });
+  // The words are only worth printing if the frame agrees with them, and the frame is the thing a
+  // player believes. Both ends of the claim are pinned: the caption is on screen while the horizon
+  // is still faint, and it is gone by the time the deep frame says it is gone.
+  if (pose.horizon !== undefined) {
+    const hz = await horizonStep(page, shot);
+    if (hz.step < pose.horizon[0] || hz.step > pose.horizon[1]) {
+      errors.push(`the horizon in this frame is ${hz.step.toFixed(1)} levels of contrast at row`
+        + ` ${hz.row}, outside the ${pose.horizon[0]}-${pose.horizon[1]} this pose is meant to hold`);
+    }
+    console.log(`  horizon ${hz.step.toFixed(1)} levels at row ${hz.row}`
+      + ` (band ${pose.horizon[0]}-${pose.horizon[1]})`);
+  }
   const baseline = goldenFile(ROOT, pose.name);
   if (recording) {
     console.log(`recorded ${path.relative(ROOT, writeGolden(ROOT, pose.name, shot))}`);

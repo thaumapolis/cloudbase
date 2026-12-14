@@ -448,12 +448,19 @@ function renderFrame() {
   const blind = world.sky === null ? 0 : world.sky.blindness(view.eye[0], view.eye[1], view.eye[2]);
   if (blind > 0.5 && !world.inCloud) {
     world.inCloud = true;
-    // Measured on a straight flight out of the densest cloud of the day (see the README): the
-    // horizon's edge is down to 3 levels of contrast -- invisible over a flat field -- at blindness
-    // 0.81, and it is still 8 levels, faint but there, at the 0.5 this fires at. So the sentence
-    // says the sky is GOING rather than that it has gone, which is true for the whole band this
-    // caption is on screen for, and keeps the warning early enough to be acted on.
-    say('Inside the cloud — the sky is going. Fly on the variometer until the wingtip finds the horizon again.', 8);
+    // What the sentence may claim is set by measurement, reading the horizon's contrast off painted
+    // frames. Flying INTO the densest pile of the day, the horizon ahead is down to 3.4 levels of
+    // contrast -- invisible over a flat field -- at blindness 0.30, and it stays under 3.5 all the
+    // way in to 0.77, so by the time this fires at 0.5 the sky is not "going", it has gone. Flying
+    // OUT, the same line is back at 7.1 levels while the model still calls the eye 0.58 blind, so
+    // "is going" is not true that way round either. `margin` in tools/capture.mjs is the outbound
+    // frame and says so on screen.
+    //
+    // Which leaves the instruction, which is true in every frame this caption can be on screen for:
+    // while the medium is between the eye and the sky, the variometer is what flies the aircraft and
+    // the wingtip is how a pilot checks it. The horizon itself gets its own line when it is actually
+    // back, below, and the state has its own line the whole time, bottom right.
+    say('Inside the cloud — fly on the variometer until the wingtip finds the horizon again.', 8);
   } else if (blind < 0.3 && world.inCloud) {
     world.inCloud = false;
     // The other half of the promise, which used to pass in silence: at 0.3 the horizon is back at
