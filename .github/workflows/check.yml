@@ -42,3 +42,17 @@ jobs:
       # nothing.
       - name: Run the acceptance checklist
         run: nix develop --command bash tools/check.sh --browser
+
+      # A red frame nobody can look at is a red frame that gets guessed at. The runner is gone by
+      # the time anyone reads the log, and the knot pose's whole argument is about how much of the
+      # frame a flock can be painted over -- a number two rasterizers are known to disagree about.
+      # `capture.mjs` already writes the live frame and the flock-free frame it is measured against
+      # into .tmp/shots on a failure; this keeps them.
+      - name: Keep the frames a failed run painted
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: painted-frames
+          path: .tmp/shots/
+          if-no-files-found: ignore
+          retention-days: 14
