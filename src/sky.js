@@ -55,6 +55,9 @@ export const WIND = { to: -1.35, surface: 2.4, top: 7.2, topAt: 1600, veer: 0.2 
  * Wind at a height, in m/s toward (+x, +z). A gradient rather than one vector, because the
  * gradient is the entire reason a cloud and its lift are in different places.
  */
+/**
+ * @param {number} y @returns {{x: number, z: number, speed: number}}
+ */
 export function windAt(y) {
   const t = clamp((y - 10) / (WIND.topAt - 10), 0, 1);
   const speed = WIND.surface + (WIND.top - WIND.surface) * t;
@@ -125,6 +128,7 @@ for (let i = 1; i < DRIFT_N; i += 1) {
   driftB[2 * i + 1] = driftB[2 * (i - 1) + 1] + w.z * DRIFT_STEP;
 }
 
+/** @param {Float32Array} table @param {number} y @returns {number[]} */
 function tableAt(table, y) {
   const t = clamp(y, 0, DRIFT_TOP) / DRIFT_STEP;
   const i = Math.min(Math.floor(t), DRIFT_N - 2);
@@ -142,6 +146,10 @@ const LEAN = { dx: 0, dz: 0, dt: 0 };
  * Writes into and returns `LEAN`. The displacement is longer for a weak source, because it spent
  * longer in the wind getting there: the same patch of ground pushes a strong column up almost
  * under its cloud and a soft one a kilometre and a half downwind.
+ */
+/**
+ * @param {number} y0 @param {number} y @param {number} w0
+ * @returns {{dx: number, dz: number, dt: number}}
  */
 function lean(y0, y, w0) {
   const a0 = tableAt(driftA, y0);
@@ -166,6 +174,12 @@ function lean(y0, y, w0) {
  * leading bubble is still rising.
  */
 class Source {
+  /**
+   * @param {number} x @param {number} z east/north of the patch, m
+   * @param {number} y ground height there, m
+   * @param {number} q insolation at the patch, 0-1
+   * @param {number} seed @param {Rand} r the day's stream, for the rhythm of this patch
+   */
   constructor(x, z, y, q, seed, r) {
     this.x = x;
     this.z = z;
@@ -188,26 +202,31 @@ class Source {
     this.active = false;
   }
 
+  /** @param {number} time @returns {boolean} */
   on(time) {
     return (time + this.offset) % this.period < this.onFrac * this.period;
   }
 
   /** Vertical speed at the core, at a height inside the column. */
+  /** @param {number} y @returns {number} */
   wAt(y) {
     return this.w0 / (1 + DILUTE * Math.max(y - this.y, 0));
   }
 
   /** Radius of the column at a height: entrainment is the whole reason lift is wide and weak. */
+  /** @param {number} y @returns {number} */
   radiusAt(y) {
     return this.r0 + ENTRAIN * Math.max(y - this.y, 0);
   }
 
   /** Where the axis is at a height, after the wind has leaned it. */
+  /** @param {number} y @returns {{x: number, z: number}} */
   axis(y) {
     const s = lean(this.y, y, this.w0);
     return { x: this.x + s.dx, z: this.z + s.dz };
   }
 
+  /** @param {number} x @param {number} y @param {number} z @returns {number} */
   at(x, y, z) {
     if (!this.active || y < this.y - 10 || y > this.top) return 0;
     const s = lean(this.y, y, this.w0);
@@ -233,7 +252,20 @@ class Source {
 }
 
 /** A column whose source has stopped: the lump is cut off, drifts away, and dilutes to nothing. */
+/**
+ * The cloud a source's column is holding up. `cloudOf` makes one; `skyField` feeds and ages
+ * them; `render.js` draws them and `blindness` measures them. Owned here, rather than in the
+ * shared declaration file, because `source` is this module's `Source` and nothing outside can
+ * name it.
+ */
+/**
+ * @typedef {{seed: number, x: number, z: number, base: number, top: number, r: number,
+ *   opacity: number, feed: number, strength: number, targetTop: number, targetX: number,
+ *   targetZ: number, owned: boolean, dead: boolean, source: Source}} Cloud
+ */
+
 class Parcel {
+  /** @param {Source} s */
   constructor(s) {
     const a = s.axis(s.top);
     this.x = a.x;
@@ -245,6 +277,7 @@ class Parcel {
     this.dead = false;
   }
 
+  /** @param {number} dt @returns {void} */
   step(dt) {
     this.age += dt;
     const w = this.w * Math.exp(-this.age / 260);
@@ -255,6 +288,7 @@ class Parcel {
     if (this.age > 600 || this.y > INVERSION) this.dead = true;
   }
 
+  /** @param {number} x @param {number} y @param {number} z @returns {number} */
   at(x, y, z) {
     const r = this.r + 0.4 * ENTRAIN * this.w * this.age;
     const dx = x - this.x;
@@ -274,26 +308,29 @@ class Parcel {
  * game -- the one under the opening card -- was a clear blue sky, because clouds were otherwise
  * born on the first step.
  */
+/** @param {Source} s @returns {Cloud} */
 function cloudOf(s) {
   const a = s.axis(Math.min(s.top, LCL));
   return {
     seed: s.seed, x: a.x, z: a.z, base: LCL, top: LCL + 60, r: 90, opacity: 0, feed: 0,
     strength: clamp(s.wAt(LCL) / 2.6, 0, 1), targetTop: s.top, targetX: a.x, targetZ: a.z,
-    owned: true, source: s,
+    owned: true, dead: false, source: s,
   };
 }
 
 export class Sky {
   /**
    * @param {number} seed        the day
-   * @param {Float32Array} height the terrain heightmap, read for sources and ridge lift
-   * @param {number[]} sunDir     unit vector toward the sun, same one the renderer uses
+   * @param {Heightmap} height   the terrain heightmap, read for sources and ridge lift
+   * @param {Vec3} sunDir        unit vector toward the sun, same one the renderer uses
    */
   constructor(seed, height, sunDir) {
     this.seed = seed;
     this.height = height;
     this.sunDir = sunDir;
+    /** @type {Parcel[]} Detached columns, still rising and thinning. */
     this.parcels = [];
+    /** @type {Cloud[]} One per source that has built something, plus the remnants. */
     this.clouds = [];
     this.time = 0;
     const r = rng(seed);
@@ -396,6 +433,7 @@ export class Sky {
    * one go is the way "the thermal has gone" is actually legible from the cockpit, and it is why a
    * pilot who waits too long under a flattening cloud lands out.
    */
+  /** @param {number} dt @returns {void} */
   skyField(dt) {
     // Ownership is settled before the feed flags are cleared. A cloud belongs to the pulse that is
     // holding it up, and the moment that pulse stops the cloud is on its own for good: it goes on
@@ -488,6 +526,7 @@ export class Sky {
     this.clouds = this.clouds.filter((c) => !c.dead);
   }
 
+  /** @param {number} dt @returns {void} */
   step(dt) {
     this.time += dt;
     for (const s of this.sources) {
@@ -514,6 +553,7 @@ export class Sky {
    * Vertical air speed at a point, in m/s. Positive is lift. Every term here is a claim
    * about the atmosphere that a pilot could check with a variometer.
    */
+  /** @param {number} x @param {number} y @param {number} z @returns {number} */
   updraft(x, y, z) {
     let w = SUBSIDENCE;
     for (const s of this.sources) w += s.at(x, y, z);
@@ -543,7 +583,9 @@ export class Sky {
    * top, and the axis value has to include the surrounding subsidence and the neighbouring
    * columns as well. Asking the source instead is how a hint can promise 2.9 m/s and deliver 1.1.
    */
+  /** @param {number} y @returns {{w: number, x: number, z: number, source: Source|null, cloud: Cloud|null}} */
   bestCore(y) {
+    /** @type {{w: number, x: number, z: number, source: Source|null, cloud: Cloud|null}} */
     let best = { w: 0, x: 0, z: 0, source: null, cloud: null };
     for (const s of this.sources) {
       if (!s.active || y > s.top) continue;
@@ -555,12 +597,14 @@ export class Sky {
     return best;
   }
 
+  /** @param {Source} s @returns {Cloud|null} */
   cloudFor(s) {
     for (const c of this.clouds) if (c.seed === s.seed) return c;
     return null;
   }
 
   /** The profile this day's wind follows, so the glider and the renderer agree on it. */
+  /** @param {number} alt @returns {{x: number, z: number, speed: number}} */
   wind(alt) {
     return windAt(alt);
   }
@@ -584,6 +628,7 @@ export class Sky {
    *
    * @returns {number} 0-1; the renderer mixes the whole frame onto cloud interior at this weight.
    */
+  /** @param {number} x @param {number} alt @param {number} z @returns {number} */
   blindness(x, alt, z) {
     let worst = 0;
     for (const c of this.clouds) {
@@ -612,6 +657,7 @@ export class Sky {
   }
 
   /** Where the best lift under a cloud is, for the onboarding copy and the hint arrow. */
+  /** @returns {Cloud|null} */
   bestCloud() {
     let best = null;
     for (const c of this.clouds) {

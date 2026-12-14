@@ -1108,8 +1108,15 @@ void main() {
   frag = vec4(mix(col, vec3(0.86, 0.88, 0.92), clamp(uBlind, 0.0, 1.0)), 1.0);
 }`;
 
+/**
+ * @param {WebGL2RenderingContext} gl @param {number} type @param {string} src
+ * @returns {WebGLShader}
+ */
 function compile(gl, type, src) {
   const sh = gl.createShader(type);
+  // A null here means the context is lost or exhausted. Checked because passing one on buys a
+  // TypeError two calls later that names `shaderSource`, not the thing that actually failed.
+  if (sh === null) throw new Error('WebGL gave no shader object');
   gl.shaderSource(sh, src);
   gl.compileShader(sh);
   if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
@@ -1118,8 +1125,15 @@ function compile(gl, type, src) {
   return sh;
 }
 
+/**
+ * @param {WebGL2RenderingContext} gl @param {string} vs @param {string} fs
+ * @param {string[]} uniforms the program's whole interface, checked against the link in both
+ *   directions below -- which is what caught the cloud shadows that went nowhere
+ * @returns {{p: WebGLProgram, u: Record<string, WebGLUniformLocation|null>}}
+ */
 function program(gl, vs, fs, uniforms) {
   const p = gl.createProgram();
+  if (p === null) throw new Error('WebGL gave no program object');
   gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs));
   gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs));
   gl.linkProgram(p);
@@ -1131,10 +1145,13 @@ function program(gl, vs, fs, uniforms) {
   // with no error anywhere -- and how a feature ships that has never once been drawn.  The other
   // direction is the one that caught the cloud shadows: the terrain shader declared `uShadow`,
   // nobody asked the linker for it, and every shadow cast that evening landed nowhere.
+  /** @type {Set<string>} */
   const active = new Set();
   const nUniform = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
   for (let i = 0; i < nUniform; i += 1) {
-    active.add(gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''));
+    const info = gl.getActiveUniform(p, i);
+    if (info === null) throw new Error(`uniform ${i} of the linked program has no name`);
+    active.add(info.name.replace(/\[0\]$/, ''));
   }
   const wanted = new Set(uniforms);
   const absent = [...wanted].filter((n) => !active.has(n));
@@ -1143,12 +1160,15 @@ function program(gl, vs, fs, uniforms) {
     throw new Error('uniform list does not match the linked program: asked for but not in the '
       + `shader [${absent.join(', ')}]; in the shader but not asked for [${unsought.join(', ')}]`);
   }
+  /** @type {Record<string, WebGLUniformLocation|null>} */
   const u = {};
   for (const name of uniforms) u[name] = gl.getUniformLocation(p, name);
   return {
     p,
     u: new Proxy(u, {
-      get: (map, name) => (name in map ? map[name] : undefined),
+      // A missing uniform is undefined rather than a thrown typo, and `program` has already
+      // refused to link one that the uniform list did not ask for. Symbols are not uniforms.
+      get: (map, name) => (typeof name === 'string' ? map[name] : undefined),
       has: (map, name) => name in map,
     }),
   };
@@ -1164,13 +1184,22 @@ function program(gl, vs, fs, uniforms) {
  * silhouette.
  */
 function gliderMesh() {
+  /** @type {number[]} */
   const pos = [];
+  /** @type {number[]} */
   const nrm = [];
+  /** @type {number[]} */
   const tint = [];
   const WHITE = 0;
   const CANOPY = 1;
   const RED = 2;
 
+    /**
+     * @param {Vec3} a @param {Vec3} b @param {Vec3} c @param {Vec3} d four corners
+     * @param {number} t which tint from the palette
+     * @param {Vec3} outward a vector known to point off the hull, to fix the winding
+     * @returns {void}
+     */
   function quad(a, b, c, d, t, outward) {
     const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const e2 = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
@@ -1279,9 +1308,16 @@ function gliderMesh() {
 }
 
 /** A turnpoint column: four sides and a ground ring's worth of quads, translucent. */
+/**
+ * @param {number} radius @param {number} height
+ * @returns {{pos: Float32Array, nrm: Float32Array, tint: Float32Array}}
+ */
 function markerMesh(radius, height) {
+  /** @type {number[]} */
   const pos = [];
+  /** @type {number[]} */
   const nrm = [];
+  /** @type {number[]} */
   const tint = [];
   const seg = 16;
   for (let i = 0; i < seg; i += 1) {
@@ -1306,6 +1342,10 @@ function markerMesh(radius, height) {
  * where it goes, and it is why a high sun keeps the shadow near its column. The nearest clouds
  * are the only ones that matter -- twelve patches is what fits in a uniform array and what you
  * can see at once.
+ */
+/**
+ * @param {import('./sky.js').Cloud[]} clouds @param {Vec3} sun @param {Vec3} eye
+ * @param {Float32Array} out @returns {number}
  */
 export function cloudShadows(clouds, sun, eye, out) {
   const reach = sun[1] > 0.08 ? 1 / sun[1] : 0;
@@ -1340,6 +1380,7 @@ export const RINGS = [
 ];
 const GRID = 64;
 
+/** @param {number} hole how far in the innermost ring starts, as a fraction of the radius */
 function ringIndices(hole) {
   const idx = [];
   for (let j = 0; j < GRID; j += 1) {
@@ -1358,11 +1399,32 @@ function ringIndices(hole) {
   return new Uint16Array(idx);
 }
 
+/**
+ * One frame's worth of the world, handed over by `app.js` and read once.
+ *
+ * Everything the shaders need and nothing they can derive for themselves: the sun, the wind at
+ * cirrus height, and the blindness the model measured at the eye. `markers` is absent when the
+ * day's task is finished or there is none.
+ *
+ * @typedef {{cam: {eye: Vec3, center: Vec3, up: Vec3, fovy: number},
+ *   time: number, sun: Vec3, sky: import('./sky.js').Sky,
+ *   wind: {x: number, z: number}, flock: import('./birds.js').Flock,
+ *   glider: {x: number, y: number, z: number, heading: number, gamma: number, bank: number},
+ *   markers?: Array<{x: number, y: number, z: number}>, blind: number}} Frame
+ */
+
+/**
+ * @param {HTMLCanvasElement} canvas @param {Heightmap} heightmap
+ */
 export function createRenderer(canvas, heightmap) {
-  const gl = canvas.getContext('webgl2', {
+  const context = canvas.getContext('webgl2', {
     antialias: true, alpha: false, powerPreference: 'high-performance',
   });
-  if (gl === null) throw new Error('WebGL2 is not available in this browser');
+  if (context === null) throw new Error('WebGL2 is not available in this browser');
+  // Named apart rather than narrowing `context` in place: the draw pass is a closure, and a
+  // closure only sees the declared type, so `gl` has to be the non-null kind from here on.
+  /** @type {WebGL2RenderingContext} */
+  const gl = context;
 
   const sky = program(gl, VS_SKY, FS_SKY,
     ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uWind', 'uTime',
@@ -1397,6 +1459,7 @@ export function createRenderer(canvas, heightmap) {
   const fullIbo = gl.createBuffer();
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, fullIbo);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, fullIndices, gl.STATIC_DRAW);
+  /** @type {Array<WebGLBuffer|null>} */
   const annulusIbo = [];
   for (let i = 1; i < RINGS.length; i += 1) {
     const b = gl.createBuffer();
@@ -1430,7 +1493,9 @@ export function createRenderer(canvas, heightmap) {
   const cloudVerts = (() => {
     const turns = 96;
     const rings = 28;
+    /** @type {number[]} */
     const out = [];
+    /** @param {number} t @param {number} h @param {number} kind */
     const at = (t, h, kind) => out.push(t, h, kind);
     for (let j = 0; j < rings; j += 1) {
       const h0 = j / rings;
@@ -1457,6 +1522,10 @@ export function createRenderer(canvas, heightmap) {
   const cloudData = new Float32Array(MAX_CLOUDS * CLOUD_FLOATS);
   const cloudVao = gl.createVertexArray();
 
+    /**
+     * @param {{pos: Float32Array, nrm: Float32Array, tint: Float32Array}} m
+     * @returns {{vao: WebGLVertexArrayObject|null, count: number}}
+     */
   function makeMeshMesh(m) {
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -1487,7 +1556,9 @@ export function createRenderer(canvas, heightmap) {
   // Six triangles and four floats a vertex, and the buffer is sized from the flock it is told to
   // draw the first time round, so the count lives in one place (`Flock`) instead of two. There is
   // one flock per launch, which is why this is allocated once rather than grown.
+  /** @type {WebGLBuffer|null} Sized by the first frame that asks for birds, then left alone. */
   let birdBuf = null;
+  /** @type {Float32Array|null} */
   let birdData = null;
 
   const vp = new Float32Array(16);
@@ -1495,8 +1566,13 @@ export function createRenderer(canvas, heightmap) {
   const proj = new Float32Array(16);
   const model = new Float32Array(16);
 
-  let drawn = { clouds: 0, triangles: 0 };
+  let drawn = { clouds: 0, triangles: 0, birdVerts: 0 };
 
+    /**
+     * @param {number} cssW @param {number} cssH the element's box in CSS pixels
+     * @param {number} dprCap how many device pixels a CSS pixel may become
+     * @returns {{w: number, h: number, dpr: number}}
+     */
   function resize(cssW, cssH, dprCap) {
     const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
     const w = Math.max(1, Math.round(cssW * dpr));
@@ -1517,7 +1593,13 @@ export function createRenderer(canvas, heightmap) {
    * whose source has let go flattens, because its `top` is falling back toward its base, and its
    * churn stops, because a decaying cumulus is not boiling any more.
    */
+  /** Each drawn cloud with its distance, far to near. Built every frame, sorted, then filled. */
+  /** @type {Array<[number, import('./sky.js').Cloud]>} */
   const order = [];
+    /**
+     * @param {import('./sky.js').Sky} skyObj @param {number} time @param {Vec3} eye
+     * @returns {number} how many clouds were written
+     */
   function fillClouds(skyObj, time, eye) {
     order.length = 0;
     for (const c of skyObj.clouds) {
@@ -1548,6 +1630,7 @@ export function createRenderer(canvas, heightmap) {
     return k;
   }
 
+    /** @param {Frame} v @returns {{clouds: number, triangles: number, birdVerts: number}} */
   function draw(v) {
     // How blind the eye is, decided by the model (Sky.blindness) rather than guessed here, and
     // carried to every pass: a weight that reached the sky but not the ground would leave a
@@ -1827,6 +1910,13 @@ export function createRenderer(canvas, heightmap) {
      * perspective divide's `w`, which is the distance the projection was done at. A screenshot of
      * a subject that is off the edge is a wasted picture, and this is how a test finds out before
      * anybody looks at it.
+     */
+    /**
+     * Clip-space position of a world point, as the framing test reads it: `x` and `y` divided
+     * by `w` are the normalised device coordinates, and a point is on screen when `w` is
+     * positive and both ratios are inside 1.
+     * @param {number} x @param {number} y @param {number} z
+     * @returns {{x: number, y: number, w: number}}
      */
     project: (x, y, z) => {
       const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];

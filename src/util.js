@@ -8,20 +8,29 @@
 
 export const G = 9.80665;
 
+/** @param {number} v @param {number} lo @param {number} hi @returns {number} */
 export function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+/** @param {number} a @param {number} b @param {number} t @returns {number} */
 export function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
-/** Frame-rate independent smoothing: how much of `target` to take this frame. */
+/**
+ * Frame-rate independent smoothing: how much of `target` to take this frame.
+ * @param {number} current @param {number} target @param {number} perSecond
+ * @param {number} dt @returns {number}
+ */
 export function approach(current, target, perSecond, dt) {
   return lerp(current, target, 1 - Math.exp(-perSecond * dt));
 }
 
-/** mulberry32 -- 32-bit, one line, good enough to seed a landscape. */
+/**
+ * mulberry32 -- 32-bit, one line, good enough to seed a landscape.
+ * @param {number} seed @returns {Rand}
+ */
 export function rng(seed) {
   let a = seed >>> 0;
   return function next() {
@@ -33,8 +42,11 @@ export function rng(seed) {
   };
 }
 
-// A 256-entry permutation table, shuffled from the seed once. Value noise built on this is
-// cheap enough to run a million times at load and stable enough to compare between runs.
+/**
+ * A 256-entry permutation table, shuffled from the seed once, doubled to 512 so a
+ * noise lookup never has to wrap an index by hand.
+ * @param {number} seed @returns {Uint8Array}
+ */
 export function perm(seed) {
   const p = new Uint8Array(256);
   for (let i = 0; i < 256; i += 1) p[i] = i;
@@ -50,10 +62,12 @@ export function perm(seed) {
   return out;
 }
 
+/** @param {number} t @returns {number} */
 function fade(t) {
   return t * t * t * (t * (t * 6 - 15) + 10);
 }
 
+/** @param {number} hash @param {number} x @param {number} y @returns {number} */
 function grad2(hash, x, y) {
   switch (hash & 7) {
     case 0: return x + y;
@@ -67,7 +81,11 @@ function grad2(hash, x, y) {
   }
 }
 
-/** Gradient (Perlin) noise in [-1, 1] at (x, y), in grid units. */
+/**
+ * Gradient (Perlin) noise in [-1, 1] at (x, y), in grid units.
+ * @param {Uint8Array} p a table from `perm`
+ * @param {number} x @param {number} y @returns {number}
+ */
 export function noise2(p, x, y) {
   const xi = Math.floor(x);
   const yi = Math.floor(y);
@@ -92,7 +110,13 @@ export function noise2(p, x, y) {
   return lerp(lerp(n00, n10, u), lerp(n01, n11, u), v) * 0.7;
 }
 
-/** Sum of octaves, normalised so the result still sits in [-1, 1]. */
+/**
+ * Sum of octaves, normalised so the result still sits in [-1, 1].
+ * @param {Uint8Array} p a table from `perm`
+ * @param {number} x @param {number} y
+ * @param {number} octaves
+ * @param {number} [gain] @returns {number}
+ */
 export function fbm(p, x, y, octaves, gain) {
   let sum = 0;
   let amp = 1;
@@ -108,7 +132,10 @@ export function fbm(p, x, y, octaves, gain) {
   return sum / norm;
 }
 
-/** A deterministic 2D hash in [0, 1), for field patches and speckle. */
+/**
+ * A deterministic 2D hash in [0, 1), for field patches and speckle.
+ * @param {number} i @param {number} j @returns {number}
+ */
 export function hash2(i, j) {
   let h = Math.imul(i | 0, 0x27d4eb2d) ^ Math.imul(j | 0, 0x165667b1);
   h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
@@ -116,11 +143,15 @@ export function hash2(i, j) {
   return (h >>> 0) / 4294967296;
 }
 
+/** @param {number} x @param {number} y @returns {number} */
 export function hypot2(x, y) {
   return Math.sqrt(x * x + y * y);
 }
 
-/** Angle difference wrapped to [-pi, pi], so a turn never takes the long way round. */
+/**
+ * Angle difference wrapped to [-pi, pi], so a turn never takes the long way round.
+ * @param {number} a @returns {number}
+ */
 export function wrapAngle(a) {
   let x = a;
   while (x > Math.PI) x -= 2 * Math.PI;

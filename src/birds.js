@@ -97,17 +97,35 @@ const FORAGE = 7200;
 const VERTS_PER_BIRD = 15;
 const HOMING = 0.6;
 
+/**
+ * One swift, and the whole of its memory.
+ *
+ * `mode` is the only finite state: `search` is working a stretch of ground, `soar` is holding a
+ * column it or a neighbour remembers. `renderer.js` draws the silhouette from `mode`, `bank` and
+ * `climb` and nothing else, which is why those three are on the record rather than derived.
+ *
+ * @typedef {{x: number, z: number, alt: number, heading: number, dir: number, ox: number,
+ *   oz: number, spread: number, radius: number, bank: number, phase: number,
+ *   mode: ('search'|'soar'), mx: number, mz: number, ms: number, w: number, dry: number,
+ *   crowd: number, grounded: boolean, climb: number}} Bird
+ */
+
 export class Flock {
   /**
-   * @param rng A seeded generator, so a day's birds are the same birds next run.
-   * @param map The heightmap, for "how far is the ground" and "where do I put them down".
+   * @param {Rand} rng A seeded generator, so a day's birds are the same birds next run.
+   * @param {Heightmap} map The heightmap, for "how far is the ground" and "where do I put them down".
    */
   constructor(rng, map) {
     this.rng = rng;
     this.map = map;
+    /** @type {Bird[]} Every bird the colony has, in the air and on the ground. */
     this.birds = [];
     /** This step's airborne birds, built once by `step` and read by `crowded`, `mass` and the tests. */
+    /** @type {Bird[]} */
     this.air = [];
+    /** This step's birds gaining height. Empty before the first step, which is the honest answer. */
+    /** @type {Bird[]} */
+    this.climbers = [];
     // Two hundred and ten: a modest flock for a colony of common swifts, and about the number that
     // makes a column read as a swarm at a kilometre rather than as a speck.
     for (let i = 0; i < 210; i += 1) {
@@ -165,11 +183,19 @@ export class Flock {
    * is judged on its sky as much as on its flock -- at 420 s the nearest cloud has walked off to
    * 5.9 km, against 2.2 km here. About 0.1 s of launch buys a valley that is already live.
    */
+  /**
+   * @param {import('./sky.js').Sky} sky @param {number} seconds
+   * @returns {void}
+   */
   warm(sky, seconds) {
     for (let t = 0; t < seconds; t += 1) { sky.step(1); this.step(1, sky); }
   }
 
   /** One animal-time step, driven by the page's own clock, like the atmosphere. */
+  /**
+   * @param {number} dt @param {import('./sky.js').Sky} sky
+   * @returns {void}
+   */
   step(dt, sky) {
     // Who is gaining height right now. Collected once a step because the rule that uses it -- a bird
     // in flat air turns toward the bird that is climbing -- is the reason a flock is a better finder
@@ -336,6 +362,7 @@ export class Flock {
    * So the remembered best is the centre, the wanted track is the tangent of the bird's own ring, and
    * any distance past the ring is answered by flying back across it.
    */
+  /** @param {Bird} b @returns {number[]} the wanted track over the ground, unit length */
   holdStation(b) {
     const dx = b.mx - b.x;
     const dz = b.mz - b.z;
@@ -354,6 +381,10 @@ export class Flock {
    * pointing at once -- the same reason the game tells you about the ridge in its first sentence. A
    * flock spread over a kilometre is scenery; six birds in a column 300 m off your wing is the moment
    * the sky stops being a picture and starts being information, and it should say so out loud.
+   */
+  /**
+   * @param {number} x @param {number} z @param {number} alt @param {number} range
+   * @returns {{n: number, x: number, z: number, alt: number, d: number, up: number}|null}
    */
   nearestKnot(x, z, alt, range) {
     let best = null;
@@ -391,6 +422,7 @@ export class Flock {
    * the first step -- by a pose, say -- it is zero, which is the honest answer for a flock that has
    * never been asked where anybody is.
    */
+  /** @param {Bird} b @returns {number} */
   crowded(b) {
     return b.crowd;
   }
@@ -402,6 +434,7 @@ export class Flock {
    * and the honest place is the middle of the knot rather than wherever one sampled bird happens to
    * be at the instant. One pass over the flock, and `KNOT` is the same figure the pack-in rule uses.
    */
+  /** @param {Bird} b @returns {{n: number, x: number, z: number, alt: number}} */
   mass(b) {
     const near = [b];
     for (const o of this.air) {
@@ -424,6 +457,7 @@ export class Flock {
   }
 
   /** The closest bird known to be gaining height, or null. Reads this step's climbers. */
+  /** @param {Bird} b @param {number} [reach] @returns {Bird|null} */
   nearestClimber(b, reach = 2600) {
     let best = null;
     let bestD = reach;
@@ -461,6 +495,10 @@ export class Flock {
    * fall under it, so a bird overhead is the size of a bird and one at the edge of sight is the size
    * of a mark. It is a decision about the eye, not about the animal, and the README says so.
    */
+  /**
+   * @param {Float32Array} out @param {Vec3} eye @param {number} px1 @param {number} floorPx
+   * @returns {number}
+   */
   fill(out, eye, px1, floorPx) {
     if (out.length < this.vertices * 4) {
       throw new RangeError(`the flock needs ${this.vertices} vertices and was given a buffer for ${out.length / 4}`);
@@ -481,6 +519,7 @@ export class Flock {
       const u0 = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
       const rr = [r[0] * cb - u0[0] * sb, r[1] * cb - u0[1] * sb, r[2] * cb - u0[2] * sb];
       const uu = [rr[1] * f[2] - rr[2] * f[1], rr[2] * f[0] - rr[0] * f[2], rr[0] * f[1] - rr[1] * f[0]];
+      /** @param {number} ox @param {number} oy @param {number} oz @param {number} shade */
       const put = (ox, oy, oz, shade) => {
         out[n++] = b.x + (f[0] * ox + uu[0] * oy + rr[0] * oz) * s;
         out[n++] = b.alt + (f[1] * ox + uu[1] * oy + rr[1] * oz) * s;
@@ -490,6 +529,7 @@ export class Flock {
       // 3 m across: see the note at the top of this file. The tips rise about the root line and the
       // outer panel moves further than the root, which is what a wing does.
       const flap = Math.sin(b.phase) * (b.mode === 'soar' ? 0.06 : 0.55);
+      /** @param {number} ob how far out the panel is, in chord fractions */
       const rise = (ob) => ob * Math.sin(flap) * 0.9;
       const far = Math.hypot(b.x - eye[0], b.alt - eye[1], b.z - eye[2]);
       const s = Math.max(1, floorPx * far / px1);

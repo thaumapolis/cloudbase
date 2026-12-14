@@ -79,23 +79,27 @@ export const SHORT_PERIOD = 3.0;
 export const PITCH_DAMPING = 4.0;
 
 /** The indicated airspeed, m/s, that this elevator position trims the ship to. */
+/** @param {number} elevator @returns {number} */
 export function trimSpeed(elevator) {
   const e = clamp(elevator, -1, 1);
   return GLIDER.vTrim * Math.exp(-e * (e > 0 ? GLIDER.stickAft : GLIDER.stickFwd));
 }
 
 /** ISA density ratio at altitude m. Good to well above cloudbase, which is all this needs. */
+/** @param {number} alt @returns {number} */
 export function densityRatio(alt) {
   const t = 1 - 0.0065 * Math.max(alt, 0) / 288.15;
   return t ** 4.2561;
 }
 
 /** True airspeed the wing needs to just fly, at load factor n. */
+/** @param {number} alt @param {number} n @returns {number} */
 export function stallSpeed(alt, n) {
   return GLIDER.stall * Math.sqrt(Math.max(n, 0.2) / Math.sqrt(densityRatio(alt)));
 }
 
 /** Still-air sink rate in m/s, at true airspeed V and load factor n. */
+/** @param {number} V @param {number} n @returns {number} */
 export function sink(V, n) {
   const v = Math.max(V, 1);
   let w = GLIDER.a * v * v * v + (GLIDER.b * n * n) / v;
@@ -152,6 +156,12 @@ export function cruise(airSink, headwind, vario) {
     const avg = 1 / (1 / ground + perMetre / climb);
     if (best === null || avg > best.speed) best = { v, speed: avg, perMetre };
   }
+  if (best === null) {
+    // Unreachable while `hw` is clamped to 20 and the sweep runs to `GLIDER.vne`: 25 m/s of
+    // true airspeed always leaves 5 m/s over the ground. Loud rather than plausible, because a
+    // fallback here would be a speed-to-fly the search never made.
+    throw new Error('cruise: no admissible speed in the polar sweep');
+  }
   return {
     v: best.v, ldCrs: 1 / best.perMetre, perMetre: best.perMetre, hoursPerHour: best.speed * 3.6,
   };
@@ -174,11 +184,25 @@ export function circling() {
  * +2.0 reading is about 1.0 m/s back on the altimeter, which is the arithmetic that makes a day
  * of gliding feel like arithmetic.
  */
+/** @param {number} vario @returns {number} */
 export function netClimb(vario) {
   return vario - circling().sink;
 }
 
+/** What the aircraft comes to rest on the ground with, once it has stopped flying. */
+/**
+ * @typedef {{verticalSpeed: number, drift: number, overspeed: boolean,
+ *   speed: number, soft: boolean}} Landing
+ */
+
 export class Glider {
+  /**
+   * @param {number} x @param {number} z east/north position, m
+   * @param {number} alt height above sea level, m
+   * @param {number} heading rad, from +x toward +z
+   * @param {number} tas true airspeed, m/s
+   * @param {number} ground terrain height under the ship, m
+   */
   constructor(x, z, alt, heading, tas, ground) {
     this.x = x;
     this.z = z;
@@ -198,7 +222,8 @@ export class Glider {
     this.ground = ground;
     this.rollRate = 0;
     this.flying = true;
-    this.landed = null;             // {why, verticalSpeed, drift, overspeed} once on the ground
+    /** @type {Landing|null} The way it arrived on the ground, or null while still flying. */
+    this.landed = null;
     this.airborneTime = 0;
     this.wAir = 0;
     this.wind = { x: 0, z: 0, speed: 0 };
@@ -231,7 +256,7 @@ export class Glider {
    *
    * @param {{aileron: number, elevator: number}} stick  -1..1 each
    * @param {number} dt          seconds
-   * @param {object} sky         the airmass, for vertical air speed and wind
+   * @param {import('./sky.js').Sky} sky the airmass, for vertical air speed and wind
    * @param {number} ground      terrain height under the glider, m
    */
   step(stick, dt, sky, ground) {
@@ -322,6 +347,11 @@ export class Glider {
 }
 
 /** Wind at a height: delegated to the airmass so the sky owns the profile. */
+/**
+ * @param {number} alt
+ * @param {import('./sky.js').Sky} sky
+ * @returns {{x: number, z: number, speed: number}}
+ */
 export function windAtAlt(alt, sky) {
   return sky.wind(alt);
 }

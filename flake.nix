@@ -63,12 +63,13 @@
       # somebody else's fire. There is no skip path: a layer that cannot run fails.
       tests = pkgs.runCommand "cloudbase-tests"
         {
-          nativeBuildInputs = [ pkgs.nodejs ];
+          nativeBuildInputs = [ pkgs.nodejs pkgs.typescript ];
           src = pkgs.lib.fileset.toSource {
             root = ./.;
             fileset = pkgs.lib.fileset.unions [
               ./package.json
               ./package-lock.json
+              ./tsconfig.json
               ./src
               ./tests
               ./tools
@@ -90,6 +91,7 @@
       devShells.${system}.default = pkgs.mkShellNoCC {
         packages = [
           pkgs.nodejs
+          pkgs.typescript
           pkgs.playwright
           pkgs.playwright-driver.browsers
           pkgs.git

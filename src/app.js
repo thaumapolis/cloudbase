@@ -29,11 +29,16 @@ const DAY_SEED = 20261211;
 const AIR_SINK = -SUBSIDENCE;
 
 export const world = {
+  /** @type {Heightmap|null} The ground: made once in `main`, before the first frame and never again. */
   height: null,
+  /** @type {import('./sky.js').Sky|null} The day's airmass, from `launch`. */
   sky: null,
   /** The swifts. `birds.js`; their positions are a read-out of the same field the variometer reads. */
+  /** @type {import('./birds.js').Flock|null} */
   flock: null,
+  /** @type {import('./glider.js').Glider|null} */
   glider: null,
+  /** @type {Task|null} */
   task: null,
   day: 0,
   time: 0,
@@ -49,20 +54,65 @@ export const world = {
   /** The same, for the swifts: the sentence about them is worth one telling per day. */
   birdsSaid: false,
   captionUntil: 0,
+  /** @type {import('./glider.js').Landing|null} How the aircraft came to rest, once it has. */
   landed: null,
+  /** Whether the model is held still, so a screenshot is a picture of one state. */
+  frozen: false,
   stats: { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 },
   // Seconds spent losing height inside rising air, and when that was last said out loud. Both belong
   // to one teaching moment; neither is a score.
-  turnTrap: 0, turnTrapSaid: null,
+  turnTrap: 0,
+  /** @type {number|null} When the turn trap was last said aloud; null until it is said. */
+  turnTrapSaid: null,
 };
 
-const id = (n) => document.getElementById(n);
+/**
+ * The one lookup this file does against the page.
+ *
+ * Checked rather than trusted. It used to hand back whatever `getElementById` said, which on a
+ * mistyped id was null, and the first symptom was a TypeError partway through painting -- a panel
+ * that stayed blank with no word about which name was wrong. Every id here is in `src/page.html`,
+ * in the same commit, so a miss is a bug and worth stopping for.
+ * @param {string} n @returns {HTMLElement}
+ */
+const id = (n) => {
+  const el = document.getElementById(n);
+  if (el === null) throw new Error(`the page has no element with id "${n}"`);
+  return el;
+};
+
+/**
+ * The canvas the renderer draws into.
+ *
+ * The one cast in this file. `getElementById` cannot know which kind of element an id names, and
+ * `src/page.html` says `<canvas id="world">`.
+ */
+const canvas = () => /** @type {HTMLCanvasElement} */ (dom.world);
+
+/**
+ * A thing the caller has no business meeting empty.
+ *
+ * The flight record is filled in by `launch` and the tools drive it directly: a pose or a test
+ * that asked for the sky before launching used to fail two calls later with a TypeError about
+ * `null.clouds`, naming the symptom rather than the missing launch.
+ * @template T @param {T|null} value @param {string} what @returns {T}
+ */
+function need(value, what) {
+  if (value === null) throw new Error(`no ${what} yet -- call launch() first`);
+  return value;
+}
 /** The two things the bottom-right line ever says. `HINT.cloud` replaces the controls while the
  * sky itself is the thing that has gone, and `hud()` puts the controls back on exit. */
 const HINT = { fly: '', cloud: 'in cloud — flying on the instruments' };
 
+/** Every element the panel writes to, filled by `main` before the first frame. */
+/** @type {Record<string, HTMLElement>} */
 const dom = {};
 
+/** Put a line under the instruments, and say how long it should stay. */
+/**
+ * @param {string} text @param {number} seconds @returns {void}
+ */
 function say(text, seconds) {
   world.caption = text;
   world.captionUntil = world.time + seconds;
@@ -70,24 +120,29 @@ function say(text, seconds) {
   dom.caption.classList.add('show');
 }
 
+/**
+ * Set up a day: its sky, its task, its flock, and an aircraft at release height.
+ * @param {number} day @returns {void}
+ */
 export function launch(day) {
+  const height = need(world.height, 'ground');
   world.day = day;
-  world.sky = new Sky(DAY_SEED + day * 173, world.height, SUN);
+  world.sky = new Sky(DAY_SEED + day * 173, height, SUN);
   // The task is set from the day's own sky: every turnpoint lands on a heat source, and the heat
   // sources are where the insolation put them, so the route is a promise the model can keep.
-  world.task = taskOfDay(day, world.sky.sources, world.height);
+  world.task = taskOfDay(day, world.sky.sources, height);
   // The colony belongs to the valley, not to the flight: same seed, same birds, and four minutes of
   // morning run before the first frame, because the first frame is the one every stranger looks at and
   // a flock that has only just been scattered has not found anything yet. See `Flock.warm` for why the
   // sky is stepped with them, and why four minutes rather than seven.
-  world.flock = new Flock(rng(DAY_SEED + day * 31), world.height);
+  world.flock = new Flock(rng(DAY_SEED + day * 31), height);
   world.flock.warm(world.sky, 240);
   const first = world.task.marks[1];
   const start = { x: FIELD.x + 2600, z: FIELD.z - 600 };
   // Nine hundred metres over the ground the aircraft is standing on. This used to measure the
   // airfield -- 2.6 km off, and not the same hill -- and call the result the start altitude, so
   // the opening card's "you have 900 metres" and the altimeter disagreed before a step had run.
-  const ground = heightAt(world.height, start.x, start.z);
+  const ground = heightAt(height, start.x, start.z);
   const heading = Math.atan2(first.z - start.z, first.x - start.x);
   world.glider = new Glider(start.x, start.z, ground + 900, heading, 27, ground);
   world.time = 0;
@@ -113,6 +168,7 @@ const cam = {
 };
 
 /** The eye's berth for the current smoothed heading, to the left so the sun lights the flank. */
+/** @param {import('./glider.js').Glider} g @returns {number[]} */
 function camAnchor(g) {
   const rig = framing(cam.aspect);
   const cos = Math.cos(cam.psi);
@@ -121,8 +177,9 @@ function camAnchor(g) {
     g.z - sin * rig.back - cos * rig.side];
 }
 
+/** @returns {void} */
 function camInit() {
-  const g = world.glider;
+  const g = need(world.glider, 'flight');
   cam.psi = g.heading;
   const a = camAnchor(g);
   cam.x = a[0];
@@ -132,8 +189,9 @@ function camInit() {
   cam.ready = true;
 }
 
+/** @param {number} dt @returns {void} */
 function camStep(dt) {
-  const g = world.glider;
+  const g = need(world.glider, 'flight');
   if (!cam.ready) { camInit(); return; }
   // What the chase follows is the ship's *heading*, smoothed, and then it hangs a fixed distance
   // back along it. Following the position instead lets the camera cut inside a turn, and with a
@@ -146,7 +204,7 @@ function camStep(dt) {
   cam.x += (a[0] - cam.x) * k;
   cam.y += (a[1] - cam.y) * k;
   cam.z += (a[2] - cam.z) * k;
-  const groundBelow = heightAt(world.height, cam.x, cam.z);
+  const groundBelow = heightAt(need(world.height, 'ground'), cam.x, cam.z);
   if (cam.y < groundBelow + 4) cam.y = groundBelow + 4;
   // The frame banks with the ship, strongly. A sailplane's whole instrument is the horizon, and
   // a camera that refuses to roll makes a 45 degree thermal turn look like a level one -- and
@@ -154,8 +212,9 @@ function camStep(dt) {
   cam.roll += (g.bank * CAM_ROLL - cam.roll) * (1 - Math.exp(-2.0 * dt));
 }
 
+/** @returns {{eye: Vec3, center: Vec3, up: Vec3, fovy: number}} */
 function camView() {
-  const g = world.glider;
+  const g = need(world.glider, 'flight');
   const rig = framing(cam.aspect);
   // Ahead of the ship rather than at it, so there is sky to fly into in the frame. How far ahead
   // is the framing's one free parameter: `cam.js` spends it on putting the ship at a fixed
@@ -178,8 +237,12 @@ function camView() {
 // --- the model ----------------------------------------------------------
 let lastMarkIndex = 1;
 
+/** @param {number} dt @returns {void} */
 function step(dt) {
-  if (world.sky === null) return;
+  // No flight, nothing to step. The frame loop is running before the first `launch`, and these
+  // five are filled in together by it, so the frame loop's own first pass is what this answers.
+  if (world.sky === null || world.height === null || world.flock === null
+    || world.glider === null || world.task === null) return;
   const g = world.glider;
   world.sky.step(dt);
   world.flock.step(dt, world.sky);
@@ -239,16 +302,24 @@ function step(dt) {
   if (g.landed !== null && world.flying) endFlight();
 }
 
+/** @returns {void} */
 function endFlight() {
+  // Reached only from `step`, which has both of these in hand; stated so the summary below can
+  // read the landing without asking whether there was a flight to land.
+  if (world.glider === null || world.task === null) return;
   const g = world.glider;
+  const landed = g.landed;
+  // Nothing to write up until it has actually come to rest somewhere.
+  if (landed === null) return;
   world.flying = false;
-  world.landed = g.landed;
+  world.landed = landed;
   world.stats.distance = completedDistance(world.task, g.x, g.z);
   const done = world.task.done;
-  dom.overKicker.textContent = done ? 'Task complete' : (g.landed.soft ? 'Outlanded' : 'Arrived heavily');
+  dom.overKicker.textContent = done ? 'Task complete' : (landed.soft ? 'Outlanded' : 'Arrived heavily');
   dom.overTitle.textContent = done
     ? 'Home, with height in hand.'
-    : (g.landed.soft ? 'You put it down in a field.' : 'That was too fast and too steep.');
+    : (landed.soft ? 'You put it down in a field.' : 'That was too fast and too steep.');
+  /** @param {number} m @returns {string} */
   const km = (m) => `${(m / 1000).toFixed(1)} km`;
   dom.overLine.textContent = done
     ? `${world.task.name} in ${formatTime(world.time)}, at an average of ${(world.stats.distance / 1000 / (world.time / 3600)).toFixed(0)} km/h.`
@@ -263,6 +334,7 @@ function endFlight() {
   showCard('over');
 }
 
+/** @param {Task} task @returns {number} */
 function taskLength(task) {
   let t = 0;
   for (let i = 1; i < task.marks.length; i += 1) {
@@ -271,6 +343,7 @@ function taskLength(task) {
   return t;
 }
 
+/** @param {string} label @param {string} value @returns {void} */
 function addScore(label, value) {
   const b = document.createElement('b');
   b.textContent = value;
@@ -279,6 +352,7 @@ function addScore(label, value) {
   dom.overScore.append(b, s);
 }
 
+/** @param {number} s @returns {string} */
 function formatTime(s) {
   const m = Math.floor(s / 60);
   return `${m} min ${String(Math.floor(s % 60)).padStart(2, '0')} s`;
@@ -293,9 +367,10 @@ function formatTime(s) {
  * bearing could disagree with the screen -- and a flight it completes would prove nothing about the
  * game a person plays. `flySpeed` is km/h like the dial; `markBearing` is radians, positive right.
  */
+/** @returns {{flySpeed: number, markBearing: number, need: number}} */
 function instruments() {
-  const g = world.glider;
-  const mark = activeMark(world.task);
+  const g = need(world.glider, 'flight');
+  const mark = activeMark(need(world.task, 'task'));
   const crs = cruise(AIR_SINK, headwindTo(g, mark), world.expectedClimb);
   return {
     // The polar is solved in true airspeed and the dial reads indicated, so the number the panel
@@ -303,20 +378,21 @@ function instruments() {
     // field, 8 % at cloudbase, which is the stick a pilot would have to find unaided.
     flySpeed: crs.v * Math.sqrt(densityRatio(g.alt)) * 3.6,
     markBearing: Math.atan2(mark.z - g.z, mark.x - g.x) - g.heading,
-    need: heightNeeded(g, mark, heightAt(world.height, mark.x, mark.z), crs),
+    need: heightNeeded(g, mark, heightAt(need(world.height, 'ground'), mark.x, mark.z), crs),
   };
 }
 
+/** @returns {void} */
 function hud() {
   const g = world.glider;
-  if (g === null) return;
+  if (g === null || world.task === null || world.sky === null) return;
   dom.hint.textContent = world.blind > 0.5 ? HINT.cloud : HINT.fly;
   const mark = activeMark(world.task);
   const d = distanceTo(g.x, g.z, mark);
   const { flySpeed, markBearing, need } = instruments();
 
-  dom.alt.textContent = Math.max(0, Math.round(g.agl));
-  dom.spd.textContent = Math.round(g.ias * 3.6);
+  dom.alt.textContent = String(Math.max(0, Math.round(g.agl)));
+  dom.spd.textContent = String(Math.round(g.ias * 3.6));
   const w = g.wAir;
   dom.vz.textContent = `${w >= 0 ? '+' : ''}${w.toFixed(1)}`;
   dom.vz.style.color = w > 0.25 ? 'var(--lift)' : w < -0.25 ? 'var(--sink)' : 'var(--cream)';
@@ -353,15 +429,18 @@ function hud() {
   dom.windText.textContent = `wind ${wind.speed.toFixed(1)} m/s`;
   dom.windArrow.style.transform
     = `rotate(${(((Math.atan2(wind.z, wind.x) - g.heading) * 180) / Math.PI).toFixed(1)}deg)`;
-  dom.day.textContent = world.day + 1;
+  dom.day.textContent = String(world.day + 1);
 }
 
 /** Headwind component toward a mark, m/s. Positive is into the wind. */
+/**
+ * @param {import('./glider.js').Glider} g @param {Mark} mark @returns {number}
+ */
 function headwindTo(g, mark) {
   const dx = mark.x - g.x;
   const dz = mark.z - g.z;
   const d = Math.hypot(dx, dz) || 1;
-  const w = world.sky.wind(g.alt);
+  const w = need(world.sky, 'air').wind(g.alt);
   return -(w.x * dx + w.z * dz) / d;
 }
 
@@ -373,10 +452,17 @@ function headwindTo(g, mark) {
 // so on a phone you could press and drag as hard as you liked and the sailplane never answered.
 // It showed up as a screenshot taken with the stick held at half deflection for six seconds
 // coming back with wings level, which is not what half aileron does.
+/** @type {Set<string>} */
 const keys = new Set();
 const NO_STICK = { aileron: 0, elevator: 0 };
+/**
+ * Two channels. `drag` is null unless a finger is down, and a finger outranks the keys.
+ * @type {{key: {aileron: number, elevator: number},
+ *   drag: {aileron: number, elevator: number}|null}}
+ */
 const input = { key: { aileron: 0, elevator: 0 }, drag: null };
 
+/** @returns {void} */
 function readKeys() {
   let a = 0;
   let e = 0;
@@ -389,13 +475,17 @@ function readKeys() {
 }
 
 /** A finger on the glass outranks the keyboard, because you cannot miss the one you are holding. */
+/** @returns {{aileron: number, elevator: number}} */
 function stickNow() {
   return input.drag === null ? input.key : input.drag;
 }
 
+/** @type {number|null} The one pointer this file answers to, or none. */
 let dragId = null;
+/** @type {{x: number, y: number}|null} Where that pointer first touched, in CSS pixels. */
 let dragOrigin = null;
 
+/** @param {PointerEvent} ev @returns {void} */
 function pointerStart(ev) {
   if (world.handsOff || dragId !== null) return;
   dragId = ev.pointerId;
@@ -408,8 +498,9 @@ function pointerStart(ev) {
   dom.knob.style.transform = 'translate(0px, 0px)';
 }
 
+/** @param {PointerEvent} ev @returns {void} */
 function pointerMove(ev) {
-  if (ev.pointerId !== dragId) return;
+  if (ev.pointerId !== dragId || dragOrigin === null || input.drag === null) return;
   const dx = clamp((ev.clientX - dragOrigin.x) / 62, -1, 1);
   const dy = clamp((ev.clientY - dragOrigin.y) / 62, -1, 1);
   input.drag.aileron = dx;
@@ -417,6 +508,7 @@ function pointerMove(ev) {
   dom.knob.style.transform = `translate(${dx * 46}px, ${dy * 46}px)`;
 }
 
+/** @param {PointerEvent} ev @returns {void} */
 function pointerEnd(ev) {
   if (ev.pointerId !== dragId) return;
   dragId = null;
@@ -432,13 +524,16 @@ function pointerEnd(ev) {
  * the instruments card used to hide most of what the instruments mean. The card is scrollable --
  * `touch-action: pan-y` -- but a affordance nobody can see is not one.
  */
+/** @returns {void} */
 function markScrollable() {
   const card = document.querySelector('#cards .card:not([hidden])');
-  const body = card === null ? null : card.querySelector('.body');
+  if (card === null) return;
+  const body = card.querySelector('.body');
   if (body === null) return;
   card.toggleAttribute('data-more', body.scrollHeight > body.clientHeight + 2);
 }
 
+/** @param {string|number} which @returns {void} */
 function showCard(which) {
   for (const k of ['0', '1', '2', 'over']) dom[`card${k}`].hidden = k !== String(which);
   dom.cards.hidden = false;
@@ -448,6 +543,7 @@ function showCard(which) {
   markScrollable();
 }
 
+/** @returns {void} */
 function hideCards() {
   dom.cards.hidden = true;
   document.body.classList.remove('briefing');
@@ -455,10 +551,12 @@ function hideCards() {
 }
 
 // --- main loop ----------------------------------------------------------
+/** @type {ReturnType<typeof createRenderer>|null} */
 let renderer = null;
 let last = 0;
 let accumulator = 0;
 
+/** @param {number} now @returns {void} */
 function frame(now) {
   requestAnimationFrame(frame);
   if (last === 0) last = now;
@@ -473,6 +571,7 @@ function frame(now) {
       accumulator -= SIM_DT;
     }
   }
+  if (renderer === null) return;
   cam.aspect = window.innerWidth / Math.max(1, window.innerHeight);
   camStep(dt);
   renderer.resize(window.innerWidth, window.innerHeight, 2);
@@ -484,7 +583,12 @@ function frame(now) {
   }
 }
 
+/** @returns {void} */
 function renderFrame() {
+  // The whole flight has to exist to paint it. `cloudFrame` and friends call this directly, so
+  // "nothing to paint yet" is a real answer, and a quieter one than a TypeError.
+  if (renderer === null || world.sky === null || world.glider === null || world.flock === null
+    || world.height === null) return;
   const g = world.glider;
   const view = camView();
   // What the air round the eye is doing to sight. The eye, not the ship: the camera hangs 40 m
@@ -513,6 +617,7 @@ function renderFrame() {
     say('Out of the cloud — the horizon is back.', 5);
   }
   world.blind = blind;
+  /** @type {Array<{x: number, y: number, z: number}>} */
   const markers = [];
   if (world.task !== null && !world.task.done) {
     const m = activeMark(world.task);
@@ -535,17 +640,24 @@ function renderFrame() {
   });
 }
 
+/** @param {string} message @returns {void} */
 function fatal(message) {
   const card = dom.card0;
-  card.querySelector('h1').textContent = 'This browser cannot draw it';
-  card.querySelectorAll('p')[0].textContent = message;
-  card.querySelectorAll('p')[1].textContent = 'Cloudbase needs WebGL2. Everything else about it -- the '
-    + 'convection, the glide polar, the MacCready solution -- is plain JavaScript and still runs.';
+  const heading = card.querySelector('h1');
+  const paragraphs = card.querySelectorAll('p');
   const button = card.querySelector('button');
+  // Nothing to say it with: the card in `page.html` is supposed to have all of these, and if it
+  // does not, there is no better place left to report it.
+  if (heading === null || paragraphs.length < 2 || button === null) return;
+  heading.textContent = 'This browser cannot draw it';
+  paragraphs[0].textContent = message;
+  paragraphs[1].textContent = 'Cloudbase needs WebGL2. Everything else about it -- the '
+    + 'convection, the glide polar, the MacCready solution -- is plain JavaScript and still runs.';
   button.textContent = 'Cannot launch';
   button.disabled = true;
 }
 
+/** @returns {void} */
 function main() {
   for (const n of ['world', 'alt', 'spd', 'vz', 'day', 'varioFill', 'markDist', 'markName', 'need',
     'caption', 'pad', 'knob', 'bearing', 'cards', 'hint', 'overKicker', 'overTitle', 'overLine',
@@ -559,9 +671,11 @@ function main() {
 
   world.height = generateHeightmap(DAY_SEED);
   try {
-    renderer = createRenderer(dom.world, world.height);
+    renderer = createRenderer(canvas(), world.height);
   } catch (e) {
-    fatal(String(e.message || e));
+    // WebGL failure arrives as an Error; anything else thrown here is worth reading too, so both
+    // are put in the card's words rather than as "[object Object]".
+    fatal(e instanceof Error ? e.message : String(e));
     return;
   }
   launch(0);
@@ -587,11 +701,14 @@ function main() {
   for (const button of document.querySelectorAll('#cards button')) {
     button.addEventListener('click', () => {
       if (button.hasAttribute('data-fly')) {
-        launch(world.landed === null ? world.day : (world.task.done ? world.day + 1 : world.day));
+        const task = need(world.task, 'task');
+        launch(world.landed === null ? world.day : (task.done ? world.day + 1 : world.day));
         hideCards();
-        say(`Release. ${world.task.marks[1].label}, and the sky over the field is already building.`, 6);
+        say(`Release. ${task.marks[1].label}, and the sky over the field is already building.`, 6);
       } else {
-        showCard(button.getAttribute('data-next'));
+        // A button with neither attribute is a mistake in the page, not a card to show.
+        const next = button.getAttribute('data-next');
+        if (next !== null) showCard(next);
       }
     });
   }
@@ -601,10 +718,19 @@ function main() {
 
 // The debugging and verification surface: every screenshot and test in this project drives the
 // model through this object rather than through the pixels.
-window.cloudbase = {
+/**
+ * The harness a screenshot or a test drives. Named rather than assigned straight onto `window`
+ * so `types.d.ts` can call it by `typeof` -- the exact object, with nothing to keep in step by
+ * hand -- and so the shape a tool sees is the shape the app builds.
+ */
+const harness = {
   world,
   freeze() { world.frozen = true; },
   resume() { world.frozen = false; },
+  /**
+   * @param {number} seconds @param {boolean} [render]
+   * @returns {Record<string, unknown>}
+   */
   step(seconds, render = true) {
     // A pose is a number of seconds, and this refuses anything else. `step(undefined)` used to be
     // accepted: no physics ran, and `camStep` multiplied the camera's smoothing factor by
@@ -624,35 +750,43 @@ window.cloudbase = {
     hud();
     return this.state();
   },
+  /** @param {number} aileron @param {number} elevator @returns {void} */
   setStick(aileron, elevator) {
     world.handsOff = false;
     input.drag = { aileron, elevator };
   },
+  /** @returns {void} */
   releaseStick() {
     input.drag = null;
   },
   launch,
   /** Put the cards away and take the stick, the way the Launch button does. */
   dismiss() {
-    launch(world.landed === null ? world.day : (world.task.done ? world.day + 1 : world.day));
+    const task = need(world.task, 'task');
+    launch(world.landed === null ? world.day : (task.done ? world.day + 1 : world.day));
     hideCards();
   },
   /** What the renderer says it drew, including the framebuffer sample when asked for one. */
   /** Where this frame's clouds land on the screen, in normalised device coordinates. */
   cloudFrame() {
     renderFrame();
+    const sky = need(world.sky, 'air');
+    const view = need(renderer, 'renderer');
+    const g = need(world.glider, 'flight');
+    /** @type {Array<{x: number, y: number, r: number, top: number, opacity: number,
+     *   feed: number, distance: number}>} */
     const seen = [];
-    for (const c of world.sky.clouds) {
-      const n = renderer.project(c.x, (c.base + c.top) / 2, c.z);
+    for (const c of sky.clouds) {
+      const n = view.project(c.x, (c.base + c.top) / 2, c.z);
       if (n.w > 0 && Math.abs(n.x) < 1.1 && Math.abs(n.y) < 1.1) {
         seen.push({ x: Number(n.x.toFixed(2)), y: Number(n.y.toFixed(2)), r: Math.round(c.r),
           top: Math.round(c.top), opacity: Number(c.opacity.toFixed(2)), feed: c.feed,
-          distance: Math.round(Math.hypot(c.x - world.glider.x, c.z - world.glider.z)) });
+          distance: Math.round(Math.hypot(c.x - g.x, c.z - g.z)) });
       }
     }
     seen.sort((a, b) => a.distance - b.distance);
-    return { clouds: world.sky.clouds.length, parcels: world.sky.parcels.length, inFrame: seen.length,
-      nearest: seen[0]?.distance ?? null, sample: seen.slice(0, 8) };
+    return { clouds: sky.clouds.length, parcels: sky.parcels.length, inFrame: seen.length,
+      nearest: seen.length > 0 ? seen[0].distance : null, sample: seen.slice(0, 8) };
   },
   /**
    * Where the aircraft itself landed on the screen, in device coordinates.
@@ -663,12 +797,14 @@ window.cloudbase = {
    */
   shipFrame() {
     renderFrame();
-    const g = world.glider;
+    const g = need(world.glider, 'flight');
+    const view = need(renderer, 'renderer');
     // The mesh is built with +z over the right wing, and the frame's left is [sin, 0, -cos].
     const lx = Math.sin(g.heading) * 7.5;
     const lz = -Math.cos(g.heading) * 7.5;
+    /** @param {number} dx @param {number} dz */
     const at = (dx, dz) => {
-      const n = renderer.project(g.x + dx, g.alt, g.z + dz);
+      const n = view.project(g.x + dx, g.alt, g.z + dz);
       return { x: Number(n.x.toFixed(3)), y: Number(n.y.toFixed(3)) };
     };
     return { centre: at(0, 0), left: at(lx, lz), right: at(-lx, -lz) };
@@ -681,9 +817,13 @@ window.cloudbase = {
    * screenshot of a subject off the edge of the frame is a wasted picture. `shipFrame` does the same
    * for the aircraft; this does it for anything.
    */
+  /**
+   * @param {number} x @param {number} y @param {number} z
+   * @returns {{x: number, y: number, w: number}}
+   */
   project(x, y, z) {
     renderFrame();
-    return renderer.project(x, y, z);
+    return need(renderer, 'renderer').project(x, y, z);
   },
   /**
    * How high the ground is at a point, in metres above sea level.
@@ -691,13 +831,14 @@ window.cloudbase = {
    * Poses need this: a knot of birds at 290 m is a fine thing to fly to over a plain and a hillside to
    * stand on if the field happens to be high there, and only the heightmap knows which.
    */
+  /** @param {number} x @param {number} z @returns {number} */
   ground(x, z) {
-    return heightAt(world.height, x, z);
+    return heightAt(need(world.height, 'ground'), x, z);
   },
   /** What the renderer says it drew, after painting one more frame. */
   info() {
     renderFrame();
-    return { ...renderer.info(), canvas: [dom.world.width, dom.world.height] };
+    return { ...need(renderer, 'renderer').info(), canvas: [canvas().width, canvas().height] };
   },
   /**
    * Recompute the "more below" cue for whichever card is showing. The capture poses unhide a card
@@ -705,8 +846,10 @@ window.cloudbase = {
    */
   markScrollable,
   state() {
-    const g = world.glider;
-    const mark = activeMark(world.task);
+    const g = need(world.glider, 'flight');
+    const task = need(world.task, 'task');
+    const sky = need(world.sky, 'air');
+    const mark = activeMark(task);
     return {
       t: world.time, day: world.day, x: g.x, z: g.z, alt: g.alt, agl: g.agl,
       ias: g.ias * 3.6, tas: g.v, vz: g.wAir, bank: g.bankDeg, gamma: g.gamma,
@@ -716,11 +859,11 @@ window.cloudbase = {
       // What the altimeter is doing, as opposed to the variometer: the air's rise plus the aircraft's
       // sink through it. The number a pilot reads to decide whether a turn is worth holding.
       net: g.climbRate + g.wAir,
-      heading: g.heading, n: g.n, clouds: world.sky.clouds.length, parcels: world.sky.parcels.length,
+      heading: g.heading, n: g.n, clouds: sky.clouds.length, parcels: sky.parcels.length,
       cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
-      taskIndex: world.task.index, taskDone: world.task.done, landed: g.landed,
-      bestClimb: world.stats.bestClimb, distance: completedDistance(world.task, g.x, g.z),
-      wind: world.sky.wind(g.alt),
+      taskIndex: task.index, taskDone: task.done, landed: g.landed,
+      bestClimb: world.stats.bestClimb, distance: completedDistance(task, g.x, g.z),
+      wind: sky.wind(g.alt),
     };
   },
   /**
@@ -728,8 +871,9 @@ window.cloudbase = {
    * downwind of it. For tools, and for the onboarding copy that has to say plainly that the
    * cloud and the lift are not in the same place.
    */
+  /** @param {number} [y] @returns {Record<string, unknown>} */
   lift(y = world.glider === null ? LCL - 250 : world.glider.alt) {
-    const core = world.sky.bestCore(y);
+    const core = need(world.sky, 'air').bestCore(y);
     if (core.source === null) return { w: 0, x: 0, z: 0, y, drift: null };
     const d = core.cloud === null ? null
       : Math.round(Math.hypot(core.cloud.x - core.source.x, core.cloud.z - core.source.z));
@@ -737,5 +881,10 @@ window.cloudbase = {
       y: Math.round(y), drift: d, ground: Math.round(core.source.y) };
   },
 };
+
+/** The verification surface, as `tools/` and the tests see it. */
+/** @typedef {typeof harness} Harness */
+
+window.cloudbase = harness;
 
 main();

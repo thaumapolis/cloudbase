@@ -34,10 +34,12 @@ export const FIELD = { x: 6200, z: 2600, runwayBearing: -0.22 };
  * ribbon in GLSL, and a noise field it could not reproduce would put the water somewhere the
  * ground was not cut for.
  */
+/** @param {number} x @returns {number} */
 export function riverZ(x) {
   return 8200 + 2300 * Math.sin(x * 0.00028) + 850 * Math.sin(x * 0.00073 + 1.7);
 }
 
+/** @param {number} seed @returns {Heightmap} */
 export function generateHeightmap(seed) {
   const p = perm(seed);
   const q = perm(seed ^ 0x5f3a);
@@ -87,6 +89,9 @@ export function generateHeightmap(seed) {
  * filtering, because a 32-bit float texture cannot be linearly filtered portably and two
  * different interpolations would put the ground in two places at once.
  */
+/**
+ * @param {Heightmap} h @param {number} x @param {number} z @returns {number}
+ */
 export function heightAt(h, x, z) {
   const u = x / MAP_SIZE + 0.5;
   const v = z / MAP_SIZE + 0.5;
@@ -105,7 +110,10 @@ export function heightAt(h, x, z) {
   return (h00 * (1 - fx) + h10 * fx) * (1 - fy) + (h01 * (1 - fx) + h11 * fx) * fy;
 }
 
-/** Surface normal from central differences; 60 m arms, which is the scale shading wants. */
+/**
+ * Surface normal from central differences; 60 m arms, which is the scale shading wants.
+ * @param {Heightmap} h @param {number} x @param {number} z @param {Vec3} out @returns {Vec3}
+ */
 export function normalAt(h, x, z, out) {
   const a = 60;
   const dhdx = (heightAt(h, x + a, z) - heightAt(h, x - a, z)) / (2 * a);
@@ -124,6 +132,11 @@ export function normalAt(h, x, z, out) {
  * south-facing slopes (the sun is low and south in the afternoon) and bare fields beat
  * harder than a north-facing woods. The sun direction here matches the one the renderer
  * lights the terrain with, on purpose.
+ */
+/**
+ * @param {Heightmap} h @param {number} x @param {number} z
+ * @param {Vec3} sunDir @param {Vec3} n scratch, to keep the allocation out of the source scan
+ * @returns {number}
  */
 export function insolation(h, x, z, sunDir, n) {
   normalAt(h, x, z, n);

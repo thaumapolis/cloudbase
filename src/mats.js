@@ -10,6 +10,8 @@ export function identity() {
   return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 }
 
+/** @param {Mat4} out @param {number} fovy @param {number} aspect
+ * @param {number} near @param {number} far @returns {Mat4} */
 export function perspective(out, fovy, aspect, near, far) {
   const f = 1 / Math.tan(fovy / 2);
   const nf = 1 / (near - far);
@@ -20,7 +22,10 @@ export function perspective(out, fovy, aspect, near, far) {
   return out;
 }
 
-/** Right-handed view matrix looking from `eye` at `center`, with `up` as the reference up. */
+/**
+ * Right-handed view matrix looking from `eye` at `center`, with `up` as the reference up.
+ * @param {Mat4} out @param {Vec3} eye @param {Vec3} center @param {Vec3} up @returns {Mat4}
+ */
 export function lookAt(out, eye, center, up) {
   let zx = eye[0] - center[0];
   let zy = eye[1] - center[1];
@@ -45,6 +50,7 @@ export function lookAt(out, eye, center, up) {
   return out;
 }
 
+/** @param {Mat4} out @param {Mat4} a @param {Mat4} b @returns {Mat4} */
 export function multiply(out, a, b) {
   for (let c = 0; c < 4; c += 1) {
     const b0 = b[c * 4];

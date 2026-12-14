@@ -17,6 +17,14 @@ import { hypot2 } from './util.js';
 export const MARK_RADIUS = 2000;
 
 /**
+ * A heat site as `task.js` uses it: a place, and how hard the ground there warms. `Sky.sources`
+ * is the array; only these three fields are read here, so this is the whole dependency.
+ */
+/**
+ * @typedef {{x: number, z: number, q: number}} HeatSite
+ */
+
+/**
  * What each day is prepared to fly: how many turnpoints, and how far apart they may be.
  *
  * The limit is not a taste for distance, it is the sky's. A hop has to be crossable on the height
@@ -34,6 +42,7 @@ const DAYS = [
 const SPREAD = 0.7;   // radians, about 40 degrees
 
 /** The compass word a mark is given, with -z as north because that is the way the aircraft's heading 0 points. */
+/** @param {number} x @param {number} z @returns {string} */
 function compass(x, z) {
   const north = FIELD.z - z;
   const east = x - FIELD.x;
@@ -50,6 +59,9 @@ function compass(x, z) {
  * telling you. Now the word comes off the heightmap the physics flies over, so the panel can only
  * call a place moor if the ground there is high enough to be one.
  */
+/**
+ * @param {Heightmap} height @param {number} x @param {number} z @returns {string}
+ */
 function feature(height, x, z) {
   const y = heightAt(height, x, z);
   if (y > 300) return 'moor';
@@ -65,6 +77,11 @@ function feature(height, x, z) {
  * which is under a minute of air -- and no part of it may be further than 6 km from one, because 6 km
  * at this polar is about 150 m of the 900 you started with and a gap of that size is only worth
  * flying if you already know the next column is working.
+ */
+/**
+ * @param {{x: number, z: number}} a @param {{x: number, z: number}} b
+ * @param {HeatSite[]} sources
+ * @returns {boolean}
  */
 function crossable(a, b, sources) {
   const leg = hypot2(a.x - b.x, a.z - b.z);
@@ -96,11 +113,18 @@ function crossable(a, b, sources) {
  * best line; the ring is 45-100% of the day's reach so a hop is never a stroll; and the spread rule
  * is what makes the third day a triangle rather than three marks in a row.
  */
+/**
+ * @param {number} day @param {HeatSite[]} sources @param {Heightmap} height @returns {Task}
+ */
 export function taskOfDay(day, sources, height) {
   const d = DAYS[day % DAYS.length];
+  /** @type {Mark} */
   const start = { x: FIELD.x, z: FIELD.z, label: 'Launch', kind: 'start' };
+  /** @type {Mark} */
   const home = { x: FIELD.x, z: FIELD.z, label: 'Home', kind: 'goal' };
+  /** @type {Mark[]} */
   const marks = [start];
+  /** @type {{x: number, z: number}} */
   let from = start;
   for (let h = 0; h < d.hops; h += 1) {
     const last = h === d.hops - 1;
@@ -141,10 +165,12 @@ export function taskOfDay(day, sources, height) {
   return { ...d, day, marks, index: 1, legs: marks.length - 1, done: false };
 }
 
+/** @param {Task} task @returns {Mark} */
 export function activeMark(task) {
   return task.marks[Math.min(task.index, task.marks.length - 1)];
 }
 
+/** @param {number} x @param {number} z @param {{x: number, z: number}} mark @returns {number} */
 export function distanceTo(x, z, mark) {
   return hypot2(x - mark.x, z - mark.z);
 }
@@ -155,6 +181,10 @@ export function distanceTo(x, z, mark) {
  * Progress is measured by crossing the cylinder, which is what a real GPS logger does, and the
  * marks have to be taken in order for the same reason: a task you could take in any order is not
  * a task.
+ */
+/**
+ * @param {Task} task @param {number} x @param {number} z
+ * @returns {{kind: string, label: string, next?: string}|null}
  */
 export function advance(task, x, z) {
   if (task.done) return null;
@@ -184,12 +214,20 @@ export function advance(task, x, z) {
  * opposite, and the panel believed the sentence -- so the opening frame told every player who ever
  * opened this game that they were 561 m short of the first turnpoint while holding 561 m in hand.
  */
+/**
+ * @param {{x: number, z: number, alt: number}} glider
+ * @param {{x: number, z: number}} mark
+ * @param {number} markGroundAlt
+ * @param {{perMetre: number}} crs the MacCready solution from `glider.js#cruise`
+ * @returns {number}
+ */
 export function heightNeeded(glider, mark, markGroundAlt, crs) {
   const d = distanceTo(glider.x, glider.z, mark);
   return d * crs.perMetre - (glider.alt - markGroundAlt);
 }
 
 /** Distance already completed along the task, for the score. */
+/** @param {Task} task @param {number} x @param {number} z @returns {number} */
 export function completedDistance(task, x, z) {
   let total = 0;
   for (let i = 1; i < Math.min(task.index, task.marks.length); i += 1) {

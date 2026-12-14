@@ -40,6 +40,23 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# --- types ---------------------------------------------------------------
+# `checkJs`, not a rewrite: the same files, read twice, once by the machine and once by the
+# browser. `tsconfig.json` says `strict`, and TypeScript 7 is strict whether or not you ask, so
+# there is no mode in which this phase is quietly weaker than the one that found the bugs.
+if ! command -v tsc >/dev/null; then
+  echo 'check: tsc is not on PATH -- run it as `nix develop --command bash tools/check.sh`' >&2
+  exit 1
+fi
+if types_out="$(tsc -p tsconfig.json 2>&1)"; then
+  checked=$(find src -name '*.js' -o -name '*.d.ts' | wc -l)
+  echo "types: src/ checks clean under strict ($checked files)"
+else
+  echo 'check: src/ does not type-check:' >&2
+  echo "$types_out" >&2
+  exit 1
+fi
+
 if node tools/build.mjs "$tmp/index.html" >"$tmp/build.log" 2>&1; then
   if cmp -s index.html "$tmp/index.html"; then
     echo "build: index.html is the current build of src/ ($(wc -c <index.html) bytes)"

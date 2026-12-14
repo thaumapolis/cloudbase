@@ -105,6 +105,8 @@ export const CAM_ROLL = 0.5;
  * whatever the budget has left once the span has been paid for; `side` and `rise` follow the
  * chosen view angle at that distance.
  */
+/** @param {number} aspect @returns {{back: number, side: number, rise: number, ahead: number,
+   fovy: number, aimRise: number}} */
 export function framing(aspect) {
   const wide = Math.max(aspect, 0.05);
   // The vertical field opens only as far as it has to, to keep the horizontal sweep above
@@ -141,6 +143,7 @@ export function framing(aspect) {
  * projection, and the basis throws away the part of `up` that lies along the view direction --
  * so flying east the picture never banked at all, and only headings near the z axis tilted.
  */
+/** @param {Vec3} forward @param {number} roll @returns {Vec3} */
 export function rolledUp(forward, roll) {
   const r = [forward[2], 0, -forward[0]];
   const rl = Math.hypot(r[0], r[2]) || 1;
