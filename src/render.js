@@ -1269,7 +1269,15 @@ function gliderMesh() {
 
   // Wing stations out the right half-span: leading and trailing edge, half thickness, and the
   // dihedral that lifts the tips. Taper and thickness fall off the way a real root-to-tip does.
+  //
+  // Both this and the stabiliser start *inside* the hull, and that is load-bearing. The hull is
+  // 0.305 m half-width at its widest and the wing used to begin at z = 0.34, which left a slot of
+  // daylight along the join: seen from the chase camera the aircraft grew a notch under the wing
+  // root, because there was nothing there to draw. A surface grows out of a fuselage; it does not
+  // hover next to one. The first station is buried, so the visible wing starts where it always did
+  // and the join is filled.
   const WING = [
+    { z: 0.02, le: -0.62, te: 0.66, t: 0.088, y: 0.30 },
     { z: 0.34, le: -0.62, te: 0.66, t: 0.088, y: 0.30 },
     { z: 2.30, le: -0.54, te: 0.56, t: 0.072, y: 0.37 },
     { z: 4.70, le: -0.44, te: 0.45, t: 0.052, y: 0.45 },
@@ -1300,6 +1308,9 @@ function gliderMesh() {
 
   // Tail: a horizontal stabiliser, then the fin and the elevator as one plate.
   const TAIL = [
+    // Same story: the tail cone is down to 0.06 m half-width here, so a stabiliser rooted at 0.18
+    // was a plate standing behind the aircraft with a gap you could fly a bird through.
+    { z: 0.02, le: -3.28, te: -2.82, t: 0.030, y: 0.22 },
     { z: 0.18, le: -3.28, te: -2.82, t: 0.030, y: 0.22 },
     { z: 1.15, le: -3.46, te: -3.10, t: 0.022, y: 0.24 },
     { z: 1.92, le: -3.62, te: -3.38, t: 0.012, y: 0.26 },
@@ -1317,10 +1328,13 @@ function gliderMesh() {
     }
   }
   for (const side of [-1, 1]) {
-    quad([-3.05, 0.24, 0.05 * side], [-3.62, 1.52, 0.05 * side], [-3.86, 1.52, 0.05 * side],
-      [-3.42, 0.24, 0.05 * side], WHITE, [0, 0, side]);
-    quad([-3.62, 1.52, 0.04 * side], [-4.02, 1.48, 0.04 * side], [-4.02, 1.34, 0.04 * side],
-      [-3.72, 1.36, 0.04 * side], RED, [0, 0, side]);
+    quad([-3.05, 0.24, 0.02 * side], [-3.62, 1.52, 0.02 * side], [-3.86, 1.52, 0.02 * side],
+      [-3.42, 0.24, 0.02 * side], WHITE, [0, 0, side]);
+    // The red is the fin's own top band, cut from the fin's edges, and not a tab hung off the back
+    // of it: the old corners ran to x = -4.02, a quarter metre aft of the fin, and read as a small
+    // red flag following the aircraft.
+    quad([-3.54, 1.34, 0.04 * side], [-3.82, 1.34, 0.04 * side], [-3.86, 1.52, 0.04 * side],
+      [-3.62, 1.52, 0.04 * side], RED, [0, 0, side]);
   }
   return { pos: new Float32Array(pos), nrm: new Float32Array(nrm), tint: new Float32Array(tint) };
 }
