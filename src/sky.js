@@ -79,7 +79,7 @@ export const CLOUD_VIS = 90;
  * to be tucked in it begins some tens of metres early -- a ramp starting early reads as haze
  * building as you come in, which is a smaller lie than a grey room.
  */
-const BLIND_ENVELOPE = 1.05;
+export const BLIND_ENVELOPE = 1.05;
 
 const BUBBLE_RISE = 0.86;   // a packet climbs at a little under its own peak vertical speed
 const ENTRAIN = 0.20;       // metres of radius gained per metre of climb

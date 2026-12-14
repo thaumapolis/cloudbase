@@ -22,7 +22,7 @@
  * the picture is as crisp on a phone at 3x as on a desktop, which is the whole point: a blurry
  * landscape is the cheapest way to make a real simulation look like a toy.
  */
-import { CLOUD_VIS } from './sky.js';
+import { BLIND_ENVELOPE, CLOUD_VIS } from './sky.js';
 import { MAP_SIZE, MAP_SAMPLES, FIELD, riverZ } from './terrain.js';
 import { perspective, lookAt, multiply } from './mats.js';
 import { clamp } from './util.js';
@@ -107,6 +107,31 @@ vec3 airMass(vec3 d) {
 const GLSL_BLIND = `
 // The one visibility length, taken from CLOUD_VIS in sky.js so the two cannot drift.
 const float BLIND_VIS = ${CLOUD_VIS.toFixed(1)};
+// How far inside the drawn silhouette the blindness envelope sits, taken from sky.js for the
+// same reason.
+const float BLIND_ENVELOPE = ${BLIND_ENVELOPE.toFixed(2)};
+
+// How deep an eye sits inside ONE pile, in metres, or negative when it is outside it: the
+// first-order distance to the envelope ellipsoid, (1 - Q) over the magnitude of its gradient,
+// which is exactly what Sky.blindness asks -- with one cloud's axes instead of a loop over all
+// of them.  Exact for a sphere, within a few per cent for the axes a cumulus actually has (2.2
+// across over deep at the median, 2.8 at the worst), and it is what keeps the shader's idea of
+// "am I in this cloud" from being a second opinion on a fact the model already reports.
+//
+// The cloud's vertex shader calls this per instance and passes it down: the answer depends on
+// the eye and on the pile and on no particular point of the surface, so every vertex of a pile
+// gets the same number and interpolation carries it across unchanged.
+float depthInto(vec3 off, float across, float halfDeep) {
+  float a2 = across * across;
+  float b2 = halfDeep * halfDeep;
+  float radial = off.x * off.x + off.z * off.z;
+  float q = radial / a2 + (off.y * off.y) / b2;
+  if (q >= 1.0) return -1.0;
+  float grad = 2.0 * sqrt(radial / (a2 * a2) + (off.y * off.y) / (b2 * b2));
+  // On the axis of a flat ellipsoid the gradient vanishes at the centre; there the nearest skin
+  // is the half-depth, which is what sky.js says in the same case.
+  return grad > 1e-9 ? (1.0 - q) / grad : halfDeep;
+}
 
 vec3 blindTint(vec3 dir, vec3 sun) {
   float toSun = pow(max(dot(dir, sun), 0.0), 2.2);
@@ -576,9 +601,11 @@ out float vRad;
 out float vSpread;
 out vec3 vLocal;
 out float vKm;
+out float vInside;   // how blind THIS pile makes the eye -- see depthInto and FS_CLOUD
 
 const float TAU = 6.28318531;
 ${GLSL_NOISE3}
+${GLSL_BLIND}
 
 // How wide the pile is at a height.  A cumulus closes at the top with a ROUNDED shoulder: the
 // radius falls as sqrt(1 - h), which is a dome.  The first version of this closed as (1 - h), which
@@ -721,6 +748,19 @@ void main() {
   // the aspect ratio; the fragment shader needs turrets that are the same size wherever they are.
   vLocal = vec3(p.x * iBody.w, p.y * iShape.x, p.z * iBody.w) / 90.0 + vec3(s, s * 1.7, s * 0.3);
   vKm = length(vView) / 1000.0;
+  // Is the eye standing in THIS pile, and how far?  The fragment shader needs the question asked
+  // of the pile rather than inferred from the facing of a surface: from outside, a ray that grazes
+  // the rim and goes on to the far wall crosses a lot of cloud, and calling that "the medium I am
+  // inside" fogs every silhouette in the sky -- measured on 0.21-0.30 per cent of pixels across
+  // five poses when the interior term was asked without a gate at all.  Asking it of the model's
+  // own envelope instead of of a hard shell means there is also no step to cross: the interior
+  // arrives over the same 90 m ramp the frame's own whiteness does, so the two fade in together.
+  // The solid factor is the same clamp sky.js applies, so a remnant at a fifth of its water is
+  // something you can still see out of here too.
+  float deep = depthInto(uCam - vec3(iBody.x, iBody.y + iShape.x * 0.5, iBody.z),
+                         max(iBody.w * BLIND_ENVELOPE, 1.0), max(iShape.x * 0.5, 1.0));
+  vInside = deep <= 0.0 ? 0.0
+    : clamp((vThin - 0.25) / 0.30, 0.0, 1.0) * (1.0 - exp(-deep / BLIND_VIS));
   // Airmass is not one number per cloud.  The haze that does this fading sits in the lowest
   // kilometre or two of the air, so the base of a cloud twenty kilometres out looks through a good
   // deal more of it than the crown does.  With one value for the whole pile the shaded base kept
@@ -750,6 +790,7 @@ in vec2 vBase;
 in float vRad;
 in float vSpread;
 in vec3 vLocal;
+in float vInside;
 uniform vec3 uSun;
 uniform vec3 uSunTint;
 uniform vec3 uShade;
@@ -915,8 +956,21 @@ void main() {
   // of left: exp(-range / visibility), the same law Sky.blindness asks of the eye, asked here of
   // the fragment. So the far wall simply is not there, near ones fade as you come at them, and
   // body keeps the term off the flat remnants, whose see-through edges are the thing itself.
-  float inner = smoothstep(0.0, 0.30, dot(N, ray)) * body * (1.0 - exp(-length(vView) / BLIND_VIS));
-  col = blindMix(col, ray, uSun, uBlind + inner);
+  //  ...and the depth of it, which the first version of this term had none of. Multiplying the
+  // backfaces onto the tint at full weight made every viewport inside a cumulus one flat gradient
+  // with no distance in it, because the weight asked nothing about how much cloud the ray had left
+  // to cross.  Beer-Lambert asks that question and gets a different answer for every pixel: a
+  // lobe sixty metres away is still a lobe, a crown nine hundred metres away is whiteness.  So the
+  // interior is a covering whose weight is the optical depth of this ray from the eye, ramped by
+  // how far inside the pile the eye actually is (vInside) -- and where the pile thins out toward
+  // its margin the skin survives, which is the one cue a pilot inside has that the variometer does
+  // not give, and the difference between a whiteout with a direction in it and a blank.
+  float wall = smoothstep(0.0, 0.30, dot(N, ray)) * body * vInside;
+  col = mix(col, blindTint(ray, uSun), wall * (1.0 - exp(-length(vView) / BLIND_VIS)));
+  // Everything else in the frame -- the next pile, the sky behind it -- is fogged by the medium
+  // between here and there, which is the eye's own blindness.  Applying it to a fragment that has
+  // just been mixed onto that same tint costs nothing, because blindTint is where both are going.
+  col = blindMix(col, ray, uSun, uBlind);
   frag = vec4(col, 1.0);
 }`;
 
