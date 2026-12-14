@@ -500,16 +500,26 @@ void main() {
   // went round. It is below the palest crop in the map, so it reads as flat rather than as a glare.
   vec3 sward = vec3(0.520, 0.515, 0.408) * (0.93 + 0.14 * vnoise(P * 0.004 + 3.3));
   col = mix(col, sward, (1.0 - smoothstep(0.80, 1.0, oval)) * 0.85);
+  // Both of the airfield's lines -- the strip and the aiming circle -- are drawn a constant size on
+  // the screen rather than a constant size on the ground, for two reasons. One is the usual one: a
+  // line narrower than the pixel it lands in flickers as the aircraft moves. The other is what this
+  // used to look like. Fading a fixed-width line by the local footprint is not a fade around a
+  // circle, because the footprint on the near side of a circle is not the footprint on the far side,
+  // and the airfield in the card came out as a pale field with half a white ring round it -- a
+  // rendering fault to anyone who did not know the arithmetic. Widening with the footprint keeps the
+  // whole circle, and it lets go only when a ring 1.2 km around is a handful of pixels anyway.
+  float lineW = max(11.0, px);
+  float lines = 1.0 - smoothstep(70.0, 130.0, px);
   // The strip is cut shorter again and driven on, so it is a shade paler than the sward it crosses
   // and hard on both edges -- a mown line has a crisp edge in a way no crop row does.
-  col = mix(col, sward * 1.10,
-            step(abs(qr.x), 330.0) * (1.0 - smoothstep(9.0, 11.5, abs(qr.y))) * 0.9);
-  // The aiming circle is a line 190 m out and a dozen metres wide. It used to be written in units
-  // of its own radius, which put the white between 500 and 800 m from the field and laid a
-  // motorway across the valley floor -- the brightest thing in the picture, twice.
+  col = mix(col, sward * 1.10, step(abs(qr.x), 330.0)
+    * (1.0 - smoothstep(lineW * 0.8, lineW * 1.3, abs(qr.y))) * 0.9 * lines);
+  // The aiming circle is a line 190 m out. It used to be written in units of its own radius, which
+  // put the white between 500 and 800 m from the field and laid a motorway across the valley floor --
+  // the brightest thing in the picture, twice.
   float ring = abs(length(q) - 190.0);
   col = mix(col, vec3(0.66, 0.65, 0.56),
-    (1.0 - smoothstep(7.0, 15.0, ring)) * (1.0 - smoothstep(3.0, 9.0, px)) * 0.8);
+    (1.0 - smoothstep(lineW * 0.55, lineW, ring)) * lines * 0.8);
 
   // The turnpoint of the leg, painted on the ground: a cream ring 460 m across and a dot in its
   // middle. The beacon above it is what you can see from ten kilometres; this is what tells you
