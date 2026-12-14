@@ -105,8 +105,11 @@ export const CAM_ROLL = 0.5;
  * whatever the budget has left once the span has been paid for; `side` and `rise` follow the
  * chosen view angle at that distance.
  */
-/** @param {number} aspect @returns {{back: number, side: number, rise: number, ahead: number,
-   fovy: number, aimRise: number}} */
+/**
+ * @param {number} aspect
+ * @returns {{back: number, side: number, rise: number, ahead: number, fovy: number,
+ *   aimRise: number}}
+ */
 export function framing(aspect) {
   const wide = Math.max(aspect, 0.05);
   // The vertical field opens only as far as it has to, to keep the horizontal sweep above

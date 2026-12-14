@@ -1194,12 +1194,12 @@ function gliderMesh() {
   const CANOPY = 1;
   const RED = 2;
 
-    /**
-     * @param {Vec3} a @param {Vec3} b @param {Vec3} c @param {Vec3} d four corners
-     * @param {number} t which tint from the palette
-     * @param {Vec3} outward a vector known to point off the hull, to fix the winding
-     * @returns {void}
-     */
+  /**
+   * @param {Vec3} a @param {Vec3} b @param {Vec3} c @param {Vec3} d four corners
+   * @param {number} t which tint from the palette
+   * @param {Vec3} outward a vector known to point off the hull, to fix the winding
+   * @returns {void}
+   */
   function quad(a, b, c, d, t, outward) {
     const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const e2 = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
@@ -1522,10 +1522,10 @@ export function createRenderer(canvas, heightmap) {
   const cloudData = new Float32Array(MAX_CLOUDS * CLOUD_FLOATS);
   const cloudVao = gl.createVertexArray();
 
-    /**
-     * @param {{pos: Float32Array, nrm: Float32Array, tint: Float32Array}} m
-     * @returns {{vao: WebGLVertexArrayObject|null, count: number}}
-     */
+  /**
+   * @param {{pos: Float32Array, nrm: Float32Array, tint: Float32Array}} m
+   * @returns {{vao: WebGLVertexArrayObject|null, count: number}}
+   */
   function makeMeshMesh(m) {
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -1568,11 +1568,11 @@ export function createRenderer(canvas, heightmap) {
 
   let drawn = { clouds: 0, triangles: 0, birdVerts: 0 };
 
-    /**
-     * @param {number} cssW @param {number} cssH the element's box in CSS pixels
-     * @param {number} dprCap how many device pixels a CSS pixel may become
-     * @returns {{w: number, h: number, dpr: number}}
-     */
+  /**
+   * @param {number} cssW @param {number} cssH the element's box in CSS pixels
+   * @param {number} dprCap how many device pixels a CSS pixel may become
+   * @returns {{w: number, h: number, dpr: number}}
+   */
   function resize(cssW, cssH, dprCap) {
     const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
     const w = Math.max(1, Math.round(cssW * dpr));
@@ -1596,10 +1596,10 @@ export function createRenderer(canvas, heightmap) {
   /** Each drawn cloud with its distance, far to near. Built every frame, sorted, then filled. */
   /** @type {Array<[number, import('./sky.js').Cloud]>} */
   const order = [];
-    /**
-     * @param {import('./sky.js').Sky} skyObj @param {number} time @param {Vec3} eye
-     * @returns {number} how many clouds were written
-     */
+  /**
+   * @param {import('./sky.js').Sky} skyObj @param {number} time @param {Vec3} eye
+   * @returns {number} how many clouds were written
+   */
   function fillClouds(skyObj, time, eye) {
     order.length = 0;
     for (const c of skyObj.clouds) {
@@ -1630,7 +1630,7 @@ export function createRenderer(canvas, heightmap) {
     return k;
   }
 
-    /** @param {Frame} v @returns {{clouds: number, triangles: number, birdVerts: number}} */
+  /** @param {Frame} v @returns {{clouds: number, triangles: number, birdVerts: number}} */
   function draw(v) {
     // How blind the eye is, decided by the model (Sky.blindness) rather than guessed here, and
     // carried to every pass: a weight that reached the sky but not the ground would leave a
