@@ -1151,11 +1151,20 @@ void main() {
   // others, and what a pilot sees along its edge is that rag, not a circle -- which is why the base
   // used to read as the one drawn shape in this sky: a dark ellipse closed by a line straighter than
   // anything else on screen, harder than the sky beside it.  The rag that already breaks the
-  // underside's tone is therefore asked to decide whether this rim pixel is cloud or sky, and only
-  // at the margin (floorShade says the bottom of a pile, vRad says how near its edge).  The crown
-  // keeps its silhouette whole, because that edge is what tells you where a cloud is at ten
-  // kilometres; the base gives up a line and gets back the ragged hem a real one has.
-  float hem = floorShade * smoothstep(0.58, 1.0, vRad) * (1.0 - smoothstep(0.28, 0.60, rag));
+  // underside's tone is therefore asked to say where the margin is, and only at the margin
+  // (floorShade says the bottom of a pile, vRad says how near its edge).  The crown keeps its
+  // silhouette whole, because that edge is what tells you where a cloud is at ten kilometres; the
+  // base gives up a line and gets back the ragged hem a real one has.
+  // The rag MOVES the margin rather than deciding, per patch, whether this rim pixel is cloud or
+  // sky. Scaling the dissolve by the rag -- which is what this did -- leaves the outer band of the
+  // base dissolving in places and standing in others, and since the very edge of the base is the
+  // one place it is seen against open sky, the standing patches survive as a hard dark arc with
+  // open air between it and the cloud's own shaded belly. That is the detached sliver: not a
+  // feature of the base but a second edge the dissolve drew behind the first. A thin cloud margin
+  // is a boundary that wanders -- walled off here, pulled back there -- so the same rag displaces
+  // the radius instead, by +-11 per cent of it, and the base keeps one edge: dark inside, sky
+  // outside, ragged between.
+  float hem = floorShade * smoothstep(0.58, 1.0, clamp(vRad + (rag - 0.5) * 0.22, 0.0, 1.8));
   // Only where the sky is genuinely what this pixel would show without the cloud.  The pass is
   // opaque -- one fragment, no alpha, nothing behind it in the buffer to blend with -- so mixing
   // toward sky colour is only honest when the ray actually leaves the ground: a base BELOW the
