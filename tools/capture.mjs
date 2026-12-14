@@ -85,6 +85,18 @@ for (const pose of POSES) {
   }
 }
 
+// One pose, for when a single frame is the question. Every pose is a fresh page and a flown sky,
+// so the whole set is minutes and one of them is seconds -- and a baseline is recorded or compared
+// by exactly the same code either way.
+const only = process.argv.indexOf('--only');
+const wanted = only >= 0 ? process.argv[only + 1].split(',') : POSES.map((p) => p.name);
+const unknown = wanted.filter((n) => !POSES.some((p) => p.name === n));
+if (unknown.length > 0) {
+  console.error(`capture: no pose named [${unknown.join(', ')}]. There are: ${POSES.map((p) => p.name).join(', ')}`);
+  process.exit(2);
+}
+const selected = POSES.filter((p) => wanted.includes(p.name));
+
 const pkg = await import(process.env.PLAYWRIGHT_ENTRY
   ? pathToFileURL(process.env.PLAYWRIGHT_ENTRY).href : 'playwright');
 const engine = pkg.chromium ?? pkg.default?.chromium;
@@ -93,7 +105,7 @@ const recording = process.env.UPDATE_GOLDEN === '1';
 mkdirSync(SHOTS, { recursive: true });
 const failures = [];
 
-for (const pose of POSES) {
+for (const pose of selected) {
   const page = await browser.newPage({
     viewport: { width: pose.width, height: pose.height },
     deviceScaleFactor: pose.dsf ?? 1,
@@ -449,6 +461,9 @@ for (const pose of POSES) {
       return window.cloudbase.info().birdVerts;
     });
     const bareShot = await page.screenshot({ type: 'png' });
+    // Kept, because the tolerance below is derived from it: when a knot frame disagrees, the first
+    // question is whether the flock moved or the subtraction is measuring something else.
+    await page.screenshot({ path: path.join(SHOTS, 'knot-bare.png') });
     const foot = await compareGolden(page, shot, bareShot, { maxDiffFraction: 0 });
     knotSeen.bare = bare;
     knotSeen.footprint = foot.fraction;
