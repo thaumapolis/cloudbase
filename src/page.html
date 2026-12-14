@@ -43,6 +43,11 @@
     opacity: 1; transition: opacity 0.4s; }
   #task b { font: 700 20px/1.2 "DejaVu Sans Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
   #task .sub { font-size: 11px; opacity: 0.7; letter-spacing: 0.06em; }
+  /* Which way the air is going. The turnpoint arrow above it is green and means "where the leg
+     is"; this one is cream and means "where the wind is", and the two must not be confused. */
+  #wind { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 3px; }
+  #windArrow { display: inline-block; font-size: 13px; line-height: 1; color: var(--cream);
+    opacity: 0.95; }
   /* Which way to turn: an arrow that points at the turnpoint relative to the nose. */
   #task .leg { display: flex; align-items: center; gap: 11px; }
   #bearing {
@@ -260,6 +265,7 @@
       </div>
     </div>
     <div class="sub" id="need">0 m needed</div>
+    <div class="sub" id="wind"><span id="windArrow">&#8593;</span><span id="windText">wind 0.0 m/s</span></div>
   </div>
   <div id="pad"><div id="knob"></div></div>
   <div id="caption"></div>
@@ -287,6 +293,9 @@
       <dt>km/h</dt><dd>the speed the wing feels. 103 covers the most ground for the height it costs; 78 is as slow as it flies.</dd>
       <dt>m/s</dt><dd>the variometer: how the air is moving, <i>not</i> how you are. A steep turn sinks about a metre a second, so +0.6 here can still be height going away.</dd>
       <dt>&#8593;</dt><dd>which way to turn for the turnpoint, and how far off it is.</dd>
+      <dt>wind</dt><dd>the cream arrow under it points the way the air at your height is being pushed,
+        and the number is how hard. A cloud is pinned to its column at the damp layer: below it the
+        lift is on the <i>upwind</i> side of the cloud, and the lower you are the further round you go.</dd>
     </dl>
     <p>The panel on the right also says whether your height reaches the turnpoint. When it says
       <i>short by</i> in salmon, you are going to land in a field &mdash; not fatally, but the day

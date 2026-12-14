@@ -11,12 +11,22 @@
  * per stick decision costs about 250 ms here, so a half-hour flight takes half an hour of wall clock
  * and looks exactly like a hang.  In the page the same flight runs at 25x realtime.
  *
- *   nix develop --command node tools/pilot.mjs [--day 1] [--minutes 40] [--log]
+ *   nix develop --command node tools/pilot.mjs [--day 1] [--minutes 40] [--log] [--sky]
+ *
+ * `--sky` adds the one thing the panel cannot say in a number and the opening card spends a
+ * paragraph on: the cumuli are flown to, and the aim point sits upwind of them by an amount that
+ * grows the lower the aircraft is. The wind it needs is not read out of the model -- it is
+ * estimated from where the aircraft went against where it was pointed, which is what an aircraft
+ * can feel. Both policies are kept because the difference between them is the measurement: on day 3
+ * the instrument-only pilot's best climb of the whole flight is +1.06 m/s and the sky-reading one
+ * finds +2.25, which is why the panel now shows which way the air is going.
  */
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { GLIDER } from '../src/glider.js';
+import { LCL } from '../src/sky.js';
+import { framing } from '../src/cam.js';
 
 function arg(name, dflt) {
   const i = process.argv.indexOf(`--${name}`);
@@ -29,11 +39,19 @@ if (!Number.isInteger(day) || day < 1 || day > 3) {
   process.exit(2);
 }
 const minutes = Number(arg('minutes', 40));
+// --sky turns the pilot from an instrument flier into one that also reads the sky it is shown: it
+// aims at cumuli, and -- because a column is leaned downwind of the cloud it puts its top into --
+// it aims upwind of them by an amount it gets from the wind it estimates from its own drift.
+// Everything it uses is on the screen or inferable from the instruments; see the policy.
+const flyTheSky = process.argv.includes('--sky');
 const verbose = process.argv.includes('--log');
 // A diagnostic for whoever has to answer "why did it land out": what the best core in the sky was,
 // and how far away.  God's-eye view, so it is printed and never flown -- a policy that could read it
 // would not be proving anything about the game a person plays.
 const diagnose = process.argv.includes('--diagnose');
+const WIDTH = 1280;
+const HEIGHT = 800;
+const ASPECT = WIDTH / HEIGHT;
 const TICK = 0.25;                 // seconds of flight per stick decision: four a second
 const CHUNK = 600;                 // ticks per round trip: 2.5 min of flight, about 1.5 s of wall
 
@@ -60,6 +78,44 @@ function fly(state, book) {
     bank: 0, core: 0, lift: 0, mc: 0.5, rate: 0, agl: state.agl, ias: state.ias,
   });
   const rel = wrap(state.markBearing);
+
+  // --- reading the sky (--sky), in the units the screen offers -------------------------------
+  // The wind, found the way a pilot finds it: where the aircraft actually went, against where it was
+  // pointed and how fast the airspeed says it is going through the air.
+  if (book.sky && p.px !== undefined) {
+    const gx = (state.x - p.px) / book.tick, gz = (state.z - p.pz) / book.tick;
+    const ax = state.tas * Math.cos(state.heading), az = state.tas * Math.sin(state.heading);
+    p.wx = 0.9 * (p.wx ?? 0) + 0.1 * (gx - ax);
+    p.wz = 0.9 * (p.wz ?? 0) + 0.1 * (gz - az);
+  }
+  p.px = state.x; p.pz = state.z;
+  // Where the cumuli are: how far off the middle of the screen each one sits, and how far away.
+  // `window.__sky` is refreshed every LOOK ticks of flight, which is how often a pilot looks up.
+  // Nothing here is told where the lift is.
+  let aim = null;
+  if (book.sky) {
+    const wSpeed = Math.max(Math.hypot(p.wx ?? 0, p.wz ?? 0), 0.5);
+    let best = null;
+    for (const c of window.__sky ?? []) {
+      // A band, not a radius: closer than the band is a cloud this aircraft is already under, and
+      // letting it stay a target is what wove the first version from side to side. When it drops
+      // behind the near edge the pilot takes the next one ahead, which is what cruising looks like.
+      if (c.distance < book.cloudMin || c.distance > book.cloudMax) continue;
+      const off = Math.atan(c.x * book.halfTan);              // radians off the nose
+      // The cloud sits over its column *at the cloud's own height*. Below the bases the column has
+      // leaned back upwind, so the aim point moves upwind with the height deficit -- the rule the
+      // opening card gives, made executable by the drift the aircraft feels and the base it can see.
+      const back = book.lean * Math.max(0, book.base - state.alt);
+      const bx = c.distance * Math.cos(off + state.heading) - (p.wx ?? 0) / wSpeed * back;
+      const bz = c.distance * Math.sin(off + state.heading) - (p.wz ?? 0) / wSpeed * back;
+      const aimOff = wrap(Math.atan2(bz, bx) - state.heading);
+      // A cloud behind the beam has to be worth the turn: penalise leaving the leg, but do not
+      // forbid it, because the day's lift is not obliged to stand on the straight line.
+      const cost = Math.abs(aimOff) + 0.6 * Math.abs(wrap(aimOff - rel)) + 0.00004 * c.distance;
+      if (best === null || cost < best.cost) best = { cost, off: aimOff };
+    }
+    aim = best;
+  }
 
   // Rate of height, from the altimeter. Smoothed because one tick of it is mostly instrument noise.
   p.rate = 0.85 * p.rate + 0.15 * ((state.agl - p.agl) / book.tick);
@@ -100,6 +156,12 @@ function fly(state, book) {
     if (p.bank === 0) p.bank = state.bank >= 0 ? 1 : -1;      // keep the direction it started turning
     bankAngle = 20 + 22 * clamp((state.vz - 0.3) / 2.2, 0, 1);
     want = p.bank * bankAngle;
+  } else if (aim !== null && state.vz < 0.2 && spare < book.needSky) {
+    p.bank = 0;
+    // Fly the picture: bank until the chosen cumulus -- offset for the lean -- sits in the middle of
+    // the screen. Only while the height in hand does not pay for the leg; with height in hand the
+    // leg is the answer and this is the same code path the instrument-only pilot flies.
+    want = clamp((aim.off * 180) / Math.PI * 2.2, -45, 45);
   } else {
     p.bank = 0;
     // The arrow is the way to the turnpoint, not the way to the lift. A core is about 500 m wide and
@@ -122,14 +184,15 @@ function fly(state, book) {
   const ratio = clamp(target / book.vTrim, 0.62, 1.9);
   const trim = -Math.log(ratio) / (ratio < 1 ? book.stickAft : book.stickFwd);
   const elevator = clamp(trim + (state.ias - target) / 120 + dIas * 0.05, -0.55, 0.7);
-  return { mode: inCore ? 'core' : 'leg', aileron, elevator, target, rate: p.rate };
+  const seeking = aim !== null && !inCore && state.vz < 0.2 && spare < book.needSky;
+  return { mode: inCore ? 'core' : seeking ? 'sky' : 'leg', aileron, elevator, target, rate: p.rate };
 }
 
 const pkg = await import(process.env.PLAYWRIGHT_ENTRY
   ? pathToFileURL(process.env.PLAYWRIGHT_ENTRY).href : 'playwright');
 const engine = pkg.chromium ?? pkg.default?.chromium;
 const browser = await engine.launch();
-const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -147,7 +210,20 @@ await page.evaluate(([src, book, dayIndex]) => {
   stickFwd: GLIDER.stickFwd,
   minSink: GLIDER.vTrim * 3.6 / 3 ** 0.25,
   tick: TICK,
+  sky: flyTheSky,
+  // The band of cloud sizes on the screen is 0.6-1.4 times the depth, so a cloud worth flying to is
+  // never closer than a couple of minutes out nor far enough to be a rumour.
+  cloudMin: 1500, cloudMax: 9000,
+  // The instrument card's rule, quantified: metres of upwind offset per metre below the bases. The
+  // height of the bases is what every cumulus in the day is sitting at, which the player reads off
+  // the sky and this takes from the model as LCL.
+  lean: 0.85, base: LCL, needSky: 900,
+  // NDC across -> radians off the nose, for the viewport this page is opened at. `cloudFrame()`
+  // reports a cloud's screen position, and the only way to turn that into a bearing is the frame's
+  // own half-width in tangent units, which is `framing()`'s business and not something to re-derive.
+  halfTan: Math.tan(framing(ASPECT).fovy / 2) * ASPECT,
 }, day - 1]);
+await page.evaluate(() => { window.__sky = []; });
 
 const start = await page.evaluate(() => {
   const s = window.cloudbase.state();
@@ -164,8 +240,10 @@ const limit = Math.round((minutes * 60) / TICK);
 let flown = 0;
 let last = null;
 while (flown < limit && (last === null || (!last.done && last.landed === null))) {
-  const chunk = await page.evaluate(([tick, ticksLeft, chunkSize, verbose, diagnose]) => {
+  const chunk = await page.evaluate(([tick, ticksLeft, chunkSize, verbose, diagnose, useSky]) => {
     const lines = [];
+    const book_sky = useSky;
+    const LOOK = 40;                     // ticks between looks up: 10 s of flight
     // The reporter's own counter, deliberately not kept in the pilot's memory: that object belongs
     // to the policy and is initialised from the first state it sees.
     if (window.__pilotReport === undefined) window.__pilotReport = 0;
@@ -173,6 +251,7 @@ while (flown < limit && (last === null || (!last.done && last.landed === null)))
     let marks = window.cloudbase.state().taskIndex;
     let s = null;
     let ticks = 0;
+    let looked = null;
     while (ticks < ticksLeft && ticks < chunkSize) {
       const before = window.cloudbase.state();
       // Flying on a broken instrument would make the run worthless, so it is a failure instead:
@@ -180,8 +259,14 @@ while (flown < limit && (last === null || (!last.done && last.landed === null)))
       for (const k of ['agl', 'ias', 'vz', 'flySpeed', 'markBearing', 'need']) {
         if (!Number.isFinite(before[k])) {
           throw new Error(`instrument "${k}" reads ${before[k]} at t=${before.t.toFixed(1)} s; `
-            + `the last command the pilot wrote was ${JSON.stringify(window.__pilotCommand)}`);
+            + `the last command the pilot wrote was ${JSON.stringify(window.__pilotCommand)}; `
+            + `the policy's memory held ${JSON.stringify(window.__pilotMemory)}`);
         }
+      }
+      // Looking up costs a painted frame, so it happens every 10 s of flight and not every tick.
+      if (book_sky && (looked === null || ticks - looked >= LOOK)) {
+        window.__sky = window.cloudbase.cloudFrame().sample;
+        looked = ticks;
       }
       const c = window.__pilot(before);
       window.__pilotCommand = c;
@@ -214,7 +299,7 @@ while (flown < limit && (last === null || (!last.done && last.landed === null)))
     return { lines, done: s.taskDone, landed: s.landed, ticks,
       t: s.t, distance: s.distance, marks: s.taskIndex, bestClimb: s.bestClimb,
       agl: s.agl, mark: s.mark, markDistance: s.markDistance };
-  }, [TICK, limit - flown, CHUNK, verbose, diagnose]);
+  }, [TICK, limit - flown, CHUNK, verbose, diagnose, flyTheSky]);
   chunk.lines.forEach((l) => console.log(l));
   flown += chunk.ticks;
   last = chunk;

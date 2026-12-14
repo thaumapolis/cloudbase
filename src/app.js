@@ -309,6 +309,21 @@ function hud() {
     : `${Math.round(-need)} m to spare`;
   dom.need.style.color = need > 0 ? '#ff9a72' : 'var(--cream)';
   dom.stf.textContent = `fly ${Math.round(flySpeed)}`;
+  // Which way the air is moving, at the height the aircraft is at. The opening card's rule -- aim
+  // under a cloud's upwind edge -- cannot be carried out without this, and the rule has a boundary
+  // the player cannot see, which is the condensation level itself: a fed cloud is pinned to its
+  // column's axis AT THE DAMP LAYER (`axis(min(top, LCL))` in sky.js), so below that line the column
+  // lies upwind of its cloud and above it the same column lies downwind. Measured by kinship on the
+  // day-1 sky -- a cloud and the source sharing its seed -- 45 of 45 columns lie upwind at 600 m agl
+  // and 41 of 45 at 900 m, against 6 of 36 at 1200 m and 0 of 17 at 1500 m. What the rule is worth,
+  // aimed at the ground instead of the sky: at 600 m agl flying to a cloud's middle lands you inside
+  // a live core 4 per cent of the time, its upwind edge 46 per cent; at 900 m, 64 and 70; at 1200 m,
+  // 54 and 13, which is the crossover again. A real glider's flight computer shows the same number;
+  // this names the wind and leaves the aiming to the player.
+  const wind = world.sky.wind(g.alt);
+  dom.windText.textContent = `wind ${wind.speed.toFixed(1)} m/s`;
+  dom.windArrow.style.transform
+    = `rotate(${(((Math.atan2(wind.z, wind.x) - g.heading) * 180) / Math.PI).toFixed(1)}deg)`;
   dom.day.textContent = world.day + 1;
 }
 
@@ -509,6 +524,8 @@ function main() {
   }
   for (const k of ['0', '1', '2', 'over']) dom[`card${k}`] = id(`card-${k}`);
   dom.stf = id('stf');
+  dom.windArrow = id('windArrow');
+  dom.windText = id('windText');
 
   world.height = generateHeightmap(DAY_SEED);
   try {
