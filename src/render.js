@@ -614,6 +614,7 @@ out float vDepth;
 out float vFog;
 out vec2 vBase;
 out float vRad;
+out float vFloor;   // 1 on the base disc, 0 on the shell -- see FS_CLOUD
 out float vSpread;
 out vec3 vLocal;
 out float vKm;
@@ -757,8 +758,13 @@ void main() {
   // in so no two clouds are the same rag.
   vBase = p.xz * 2.6 + s;
   // How far from the middle of its own floor this point is: 0 under the heart of the cloud, 1 at
-  // the rim -- where the dome and the floor meet, so the two cannot disagree about it.
+  // the rim -- where the dome and the floor meet, so the two cannot disagree about it. The dome
+  // is pinned to the rim, because a point on the shell is not "partly out over the floor": it is
+  // on the wall. Anything that asks vRad about a margin is therefore asking about the base, and
+  // vFloor is what says so -- without it, every term below that reads vRad as "near an edge"
+  // is true of the whole shell, which is how a cumulus came to paint its own underside as sky.
   vRad = aSurf.z > 0.5 ? clamp(h, 0.0, 1.0) : 1.0;
+  vFloor = aSurf.z;
   // The point in this cloud's own metres, in all three directions at the same scale.  The pile is
   // built in units of its own radius and depth, so a noise field taken there would stretch with
   // the aspect ratio; the fragment shader needs turrets that are the same size wherever they are.
@@ -804,6 +810,7 @@ in float vDepth;
 in float vFog;
 in vec2 vBase;
 in float vRad;
+in float vFloor;
 in float vSpread;
 in vec3 vLocal;
 in float vInside;
@@ -926,7 +933,7 @@ void main() {
   // At the rim of a cumulus base the cloud is tens of metres thick rather than a thousand, and the
   // underside lightens toward that edge -- which is what turns a grey ellipse into the bottom of a
   // three-dimensional thing you are looking up at.
-  col += uSunTint * floorShade * smoothstep(0.30, 1.0, vRad) * 0.11;
+  col += uSunTint * floorShade * vFloor * smoothstep(0.30, 1.0, vRad) * 0.11;
   // The silver edge: surface turned away from the eye and towards the sun is cloud seen through its
   // whole thickness from the side at once.  It is the brightest thing in a sky, and it is what tells
   // you where the sun is when a cloud is in front of it.
@@ -954,7 +961,8 @@ void main() {
   // is a boundary that wanders -- walled off here, pulled back there -- so the same rag displaces
   // the radius instead, by +-11 per cent of it, and the base keeps one edge: dark inside, sky
   // outside, ragged between.
-  float hem = floorShade * smoothstep(0.58, 1.0, clamp(vRad + (rag - 0.5) * 0.22, 0.0, 1.8));
+  float hem = floorShade * vFloor
+            * smoothstep(0.58, 1.0, clamp(vRad + (rag - 0.5) * 0.22, 0.0, 1.8));
   // Only where the sky is genuinely what this pixel would show without the cloud.  The pass is
   // opaque -- one fragment, no alpha, nothing behind it in the buffer to blend with -- so mixing
   // toward sky colour is only honest when the ray actually leaves the ground: a base BELOW the
