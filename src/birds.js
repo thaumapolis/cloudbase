@@ -92,6 +92,9 @@ const REJOIN = 25;
 const REJOIN_MIN = 5;
 /** Foraging range from the roost. Beyond it the heading is turned back toward home. */
 const FORAGE = 7200;
+/** How far above the root line a held wing sits, in metres per metre of span. A swift carries its
+ * wings in a shallow V even when it is not flapping; see `rise`. */
+const DIHEDRAL = 0.3;
 /** Vertices per bird in `fill`: a body dart and two two-triangle wings. The renderer sizes its buffer
  * from `Flock.vertices`, so this number is stated once. */
 const VERTS_PER_BIRD = 15;
@@ -529,8 +532,18 @@ export class Flock {
       // 3 m across: see the note at the top of this file. The tips rise about the root line and the
       // outer panel moves further than the root, which is what a wing does.
       const flap = Math.sin(b.phase) * (b.mode === 'soar' ? 0.06 : 0.55);
-      /** @param {number} ob how far out the panel is, in chord fractions */
-      const rise = (ob) => ob * Math.sin(flap) * 0.9;
+      /**
+       * How high a point sits, in metres, `ob` chord-fractions out from the root.
+       *
+       * The dihedral is not garnish. Without it the silhouette is one flat sheet, and a flat sheet
+       * seen from the height the bird is flying at -- which is where the eye usually is, because a
+       * flock works the same air a glider does -- collapses to a line one pixel tall. Half the
+       * stroke vanished. A swift holds a shallow V whether it is circling or not, and the V is the
+       * thing the eye reads as a bird at ten pixels.
+       *
+       * @param {number} ob how far out the panel is, in chord fractions
+       */
+      const rise = (ob) => ob * (DIHEDRAL + flap * 0.9);
       const far = Math.hypot(b.x - eye[0], b.alt - eye[1], b.z - eye[2]);
       const s = Math.max(1, floorPx * far / px1);
       put(0.95, 0.02, 0, 0.0); put(-0.95, 0.10, -0.20, 0.0); put(-0.95, 0.10, 0.20, 0.0);
