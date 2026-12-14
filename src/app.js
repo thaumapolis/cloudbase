@@ -573,7 +573,11 @@ function frame(now) {
   }
   if (renderer === null) return;
   cam.aspect = window.innerWidth / Math.max(1, window.innerHeight);
-  camStep(dt);
+  // A frozen world means a pose, and a pose is a number of simulated seconds. Converging the chase
+  // rig on wall-clock time made the painted frame depend on how long the screenshot round-trip
+  // took: after a pose moved the ship, the eye was still travelling, and the same day photographed
+  // differently on two machines. `harness.step` and `harness.settle` move the camera themselves.
+  camStep(world.frozen ? 0 : dt);
   renderer.resize(window.innerWidth, window.innerHeight, 2);
   renderFrame();
   hud();
@@ -749,6 +753,23 @@ const harness = {
     if (render) renderFrame();
     hud();
     return this.state();
+  },
+  /**
+   * Let the chase rig catch up with the ship without moving the day.
+   *
+   * A pose that places the ship has to wait for the camera, and waiting with `step` advances the
+   * sky and the flock by the same seconds -- the picture then shows a state nobody asked for.
+   * `settle` is the rig arriving, which is the only thing the wait was ever for.
+   *
+   * @param {number} seconds @returns {void}
+   */
+  settle(seconds) {
+    if (!Number.isFinite(seconds)) {
+      throw new TypeError(`settle() needs a number of seconds, got ${String(seconds)}`);
+    }
+    camStep(seconds);
+    renderFrame();
+    hud();
   },
   /** @param {number} aileron @param {number} elevator @returns {void} */
   setStick(aileron, elevator) {

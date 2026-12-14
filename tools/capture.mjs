@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compareGolden, goldenFile, horizonStep, writeGolden } from './golden.mjs';
 import { BLIND_ENVELOPE } from '../src/sky.js';
+import { HORIZON_FRAC, framing } from '../src/cam.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHOTS = path.join(ROOT, '.tmp', 'shots');
@@ -32,14 +33,17 @@ const POSES = [
     claim: 'hands-off cruise at the speed the polar says to fly' },
   { name: 'turn', width: 1440, height: 900, seconds: 10, stick: [0.35, 0],
     claim: 'a hard turn, with the horizon tilted and the whole wing still in frame' },
-  // The flock is the one readout of lift that works when there is no cloud, so one judged frame has to
-  // hold a knot rather than a scatter: `knot` is how far off the densest pocket of birds in the valley
-  // the ship is put, at the birds' own height, looking across them, and the pose prefers a pocket with
-  // no cloud within 900 m because that is the claim the instrument card makes. What it then insists on
-  // is not that birds exist -- `birds.test.mjs` proves that far better than a picture can -- but that
-  // they are in this frame, near enough to count, and dark enough in it to be flown to.
-  { name: 'knot', width: 1440, height: 900, seconds: 180, knot: 700,
-    claim: 'a knot of swifts marking the lift, dark on the sky enough to fly to' },
+  // The flock is the one readout of lift that works when there is no cloud, so one judged frame has
+  // to hold a knot rather than a scatter. `knot` is the list of stand-off ranges, in metres, the
+  // search may photograph from; the knot is looked for rather than timed, because knots come and go
+  // with the sky. A stand has to hold 150 m of air under the ship, no cloud of any opacity within
+  // 900 m -- the claim the instrument card makes -- and no bird within 25 m of the lens, and the eye
+  // is then dropped below the flock so that the knot sits in `KNOT_BAND`: above the horizon line,
+  // against sky rather than haze. What the frame is asked to prove is that the birds are here, near
+  // enough to count, and painted. That they *work* the lift is `birds.test.mjs`'s business, and at
+  // this range a drawn swift is a 20 px hairline, which is not a thing a picture can be asked to show.
+  { name: 'knot', width: 1440, height: 900, seconds: 180, knot: [90],
+    claim: 'a knot of swifts marking the lift, near enough to count, saying so' },
   { name: 'portrait', width: 390, height: 844, dsf: 2, touch: true, seconds: 10,
     claim: 'a phone held upright: the aircraft, the bar, and the leg panel, none of them clipped' },
   // A 390 px screen has no room beside a card, so on a phone the aircraft waits behind it; the
@@ -76,6 +80,16 @@ const POSES = [
     horizon: [5, 10],
     claim: 'leaving a cumulus: the model calls the eye blind and the horizon is already back' },
 ];
+
+/**
+ * Where a knot's middle is held in the frame, in the renderer's -1..1, and what the pose accepts.
+ *
+ * `cam.js` puts the horizon `HORIZON_FRAC` (0.0801) of a frame height up, so every part of this band
+ * has sky behind it. The aim is the third of the picture a photograph of a flock would be framed at;
+ * the band is wide enough for a viewport whose field differs and narrow enough that a knot which slid
+ * down onto the haze line is still a failure.
+ */
+const KNOT_BAND = { aim: 0.28, min: 0.12, max: 0.42 };
 
 for (const pose of POSES) {
   // `seconds` is required, not optional: a pose that does not say how far into the day it is has
@@ -377,79 +391,180 @@ for (const pose of selected) {
   }
 
   let knotSeen = null;
-  if (typeof pose.knot === 'number') {
-    knotSeen = await page.evaluate(([range, want]) => {
+  if (Array.isArray(pose.knot)) {
+    knotSeen = await page.evaluate(([ranges, want, rig, band]) => {
       const cb = window.cloudbase;
       const w = cb.world;
       const STANDS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-      // Knots come and go with the sky, so this pose is a moment looked for rather than a number of
-      // seconds hoped for: fly the day until some pocket of air holds `want` birds at once, and report
-      // which moment that turned out to be. Two candidates are kept, because the frame is worth more
-      // when it is making the game's actual claim -- birds marking lift that no cloud has marked --
-      // and a knot under open sky is that claim. `bestSky` is that frame; `bestAny` is what the valley
-      // could do at all, which a failed pose prints rather than hiding.
-      let bestAny = null;
-      let bestSky = null;
-      let flown = 0;
+      // How far below the birds the ship starts, as a fraction of the stand-off range. It is a guess
+      // with one job: the eye has to sit low enough that the flock lands above the horizon -- which
+      // `cam.js` puts 0.0801 of a frame height up -- so the birds are read against sky rather than
+      // against the haze line, which is where a knot at the eye's own height ends up. The servo at
+      // the end corrects what this guess misses, in metres, from the painted frame.
+      const DROP = 0.13;
+      // How close the nearest bird may come to the lens. A bird is drawn 3 m across -- `birds.js`
+      // says so, deliberately, because a true swift two kilometres away is a fraction of a pixel --
+      // and this frame spans 1.05 rad over 900 px, so 776 px per metre-at-one-metre: at 30 m a mark
+      // is 78 px tall and at 10 m it is a blade bisecting the picture. The pose wants the flock near
+      // enough to count and no bird near enough to be the subject, which is also why a tolerance
+      // derived from the flock's own ink cannot be allowed to excuse one: one runner measured this
+      // frame's flock at 19 per cent of the picture and another at 5, for the same day.
+      const NEAREST = 25;
+      // How many birds the frame can actually show. A drawn swift spans a pixel at 2,328 m (3 m times
+      // 776 px per metre-at-one-metre over this frame's 1.05 rad), so 194 m is where a mark reaches 12
+      // px -- the size `birds.js` and the 2026-12-14 bird pass settled on as the least a flock can be
+      // read at. The stand-off that photographs a knot is chosen by this count, because the alternative
+      // -- the densest pocket wherever it happens to be -- was measured on the committed baseline: a
+      // knot of 19 at 700 m paints a tenth of one per cent of the frame, and the picture that looked
+      // like a flock on that baseline was three birds in the lens while the chase camera was still
+      // travelling.
+      const BIG = 194;
+      // Where the eye hangs for a ship at (x, z, alt) pointed along `psi`, from the rig the camera is
+      // built from. The clearance that matters belongs to the lens, and the lens sits 30-42 m behind
+      // the ship and off to one side of it.
+      const eyeOf = (x, z, alt, psi) => {
+        const cos = Math.cos(psi);
+        const sin = Math.sin(psi);
+        return [x - cos * rig.back + sin * rig.side, alt + rig.rise,
+          z - sin * rig.back - cos * rig.side];
+      };
+      /**
+       * How far the closest bird in the valley is from this eye, or 0 once one is nearer than NEAREST.
+       *
+       * The running minimum is kept as a squared distance and only square-rooted on the way out: the
+       * first version of this compared `d2` against a minimum it had already square-rooted, so every
+       * second bird lost to the first by three orders of magnitude and the pose reported the distance
+       * of whichever bird the array happened to start with -- 3769 m of clear air for a flock standing
+       * 91 m from the lens. A test that measures the wrong thing is worse than no test, because it
+       * licenses the picture it was written to refuse.
+       */
+      const nearestBird = (eye) => {
+        const min2 = NEAREST * NEAREST;
+        let near2 = Infinity;
+        for (const o of w.flock.air) {
+          const dx = o.x - eye[0];
+          const dy = o.alt - eye[1];
+          const dz = o.z - eye[2];
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < min2) return 0;
+          if (d2 < near2) near2 = d2;
+        }
+        return Math.sqrt(near2);
+      };
+      // How far the nearest cloud is. The pose's claim is that the birds mark lift the sky has not
+      // already marked, so this counts every cloud the eye can see, not the mature ones: a veil at 0.2
+      // opacity fills a frame at two kilometres, which the first frame recorded under the 0.25 rule
+      // demonstrated -- it reported 4429 m of open sky behind a picture of six grey shells.
       const cloudClear = (x, z) => {
         let near = Infinity;
         for (const c of w.sky.clouds) {
-          if (c.opacity < 0.25) continue;
+          if (c.opacity < 0.05) continue;
           near = Math.min(near, Math.hypot(x - c.x, z - c.z) - c.r);
         }
         return near;
       };
+      // Every way the valley could show this pocket. A stand has to hold 150 m of air under the ship,
+      // because the camera flies level with it and a knot over a ridge makes a picture of a hillside
+      // -- the first recording of this pose was the aircraft at 29 m above one -- and no bird may be
+      // so close that it is the subject of the picture. Scored by density, then by the shortest legal
+      // stand-off, because the closer flock is the one whose birds can be counted: a drawn swift
+      // spans 26 px at 90 m and 12 at 220, and the frame is meant to be read on a phone.
+      const countBig = (eye) => {
+        const max2 = BIG * BIG;
+        let n = 0;
+        for (const o of w.flock.air) {
+          const dx = o.x - eye[0];
+          const dy = o.alt - eye[1];
+          const dz = o.z - eye[2];
+          if (dx * dx + dy * dy + dz * dz <= max2) n += 1;
+        }
+        return n;
+      };
+      const standFor = (mass) => {
+        let best = null;
+        for (const range of ranges) {
+          for (const [dx, dz] of STANDS) {
+            const standX = mass.x + dx * range;
+            const standZ = mass.z + dz * range;
+            const alt = mass.alt - range * DROP;
+            const under = cb.ground(standX, standZ);
+            if (alt - under < 150) continue;
+            const psi = Math.atan2(mass.z - standZ, mass.x - standX);
+            const eye = eyeOf(standX, standZ, alt, psi);
+            if (nearestBird(eye) < NEAREST) continue;
+            const here = { n: mass.n, knotX: mass.x, knotZ: mass.z, knotAlt: mass.alt,
+              standX, standZ, alt, psi, range, under, open: nearestBird(eye),
+              big: countBig(eye), clear: cloudClear(mass.x, mass.z) };
+            if (best === null || here.big > best.big) best = here;
+          }
+        }
+        return best;
+      };
+      // Two candidates are kept, because the frame is worth more when it is making the game's actual
+      // claim -- birds marking lift that no cloud has marked -- and a knot under open sky is that
+      // claim. `bestSky` is that frame; `bestAny` is what the valley could do at all, which a failed
+      // pose prints rather than hiding.
+      let bestAny = null;
+      let bestSky = null;
+      let flown = 0;
       for (let t = 0; t < 900; t += 1) {
         cb.step(1, false);
         flown += 1;
         for (const b of w.flock.air) {
           const mass = w.flock.mass(b);
           if (mass.n < 4) continue;
-          // What makes this knot photographable is not how high the birds are but how much air there is
-          // under the aircraft that has to look at them: the camera flies level with the ship, so the
-          // knot and the eye have to be at about the same height, and on a day whose columns stand over
-          // the ridge that leaves the frame to the ground. The first recording of this pose was the
-          // aircraft at 29 m above a hillside, which is a picture of a hillside.
-          let under = Infinity;
-          for (const [dx, dz] of STANDS) under = Math.min(under, cb.ground(mass.x + dx * range, mass.z + dz * range));
-          if (mass.alt - under < 150) continue;
-          const here = { ...mass, under, clear: cloudClear(mass.x, mass.z) };
-          if (bestAny === null || here.n > bestAny.n) bestAny = here;
-          if (here.clear > 900 && (bestSky === null || here.n > bestSky.n)) bestSky = here;
+          const stand = standFor(mass);
+          if (stand === null) continue;
+          if (bestAny === null || stand.big > bestAny.big) bestAny = stand;
+          if (stand.clear > 900 && (bestSky === null || stand.big > bestSky.big)) bestSky = stand;
         }
-        if (bestSky !== null && bestSky.n >= want) break;
+        if (bestSky !== null && bestSky.big >= want) break;
       }
       if (bestAny === null) return null;
-      const best = bestSky !== null && bestSky.n >= want ? bestSky : bestAny;
-      // Stand on the side of the column with least ground under it, and look back at the knot.
-      const g = w.glider;
-      let stand = null;
-      for (const [dx, dz] of STANDS) {
-        const x = best.x + dx * range;
-        const z = best.z + dz * range;
-        const under = cb.ground(x, z);
-        if (stand === null || under < stand.under) stand = { x, z, under };
+      // A knot with a swift in the lens is not a photographable knot, and this fallback used to be
+      // silent about it: the pose took the densest pocket anyway, and the frame's own tolerance --
+      // derived from how much of the picture the flock covers -- swelled to excuse it. Now the pose
+      // names the constraint the valley missed, with the number, and fails.
+      if (bestSky === null || bestSky.n < want) {
+        return { ...bestAny, unqualified: true, needOpen: NEAREST };
       }
-      g.x = stand.x;
-      g.z = stand.z;
+      const best = bestSky;
+      const g = w.glider;
+      g.x = best.standX;
+      g.z = best.standZ;
       g.alt = best.alt;
-      g.heading = Math.atan2(best.z - stand.z, best.x - stand.x);
-      // The sentence about the birds is told once a day, and a judged frame whose whole subject is that
-      // sentence has to be the frame that tells it. Re-arming is the placement's own claim -- this is
-      // the first knot this flight has been near enough to notice -- and the distance and the height in
-      // the caption are then computed by the model at this instant rather than written into the pose.
+      g.heading = best.psi;
+      // The sentence about the birds is told once a day, and a judged frame whose whole subject is
+      // that sentence has to be the frame that tells it. Re-arming is the placement's own claim --
+      // this is the first knot this flight has been near enough to notice -- and the distance and
+      // the height in the caption are then computed by the model at this instant rather than written
+      // into the pose. One step says it, and 0.2 s is 5 m of travel at cruise.
       w.birdsSaid = false;
-      for (let i = 0; i < 6; i += 1) cb.step(0.2, false);
       cb.step(0.2, true);
-      const p = cb.project(best.x, best.alt, best.z);
-      return { n: best.n, alt: best.alt, clear: best.clear,
-        shipAgl: g.agl, p, flown, vz: g.wAir, verts: cb.info().birdVerts };
-    }, [pose.knot, pose.knotMin ?? 12]);
+      // Then hold the flock's middle in the band. The correction is asked of the picture -- project
+      // the knot, then a point 100 m above it -- so it needs no camera constants and holds at any
+      // viewport, and `settle` moves the rig without moving the day, so the moment the search chose
+      // is the moment that gets painted.
+      let p = cb.project(best.knotX, best.knotAlt, best.knotZ);
+      for (let i = 0; i < 3; i += 1) {
+        if (p.w <= 0) break;
+        const dy = band.aim - p.y;
+        if (Math.abs(dy) < 0.02) break;
+        const up = cb.project(best.knotX, best.knotAlt + 100, best.knotZ);
+        const slope = (up.y - p.y) / 100;
+        if (!(slope > 0)) break;
+        g.alt -= dy / slope;
+        cb.settle(2);
+        p = cb.project(best.knotX, best.knotAlt, best.knotZ);
+      }
+      return { n: best.n, big: best.big, alt: best.knotAlt, clear: best.clear, range: best.range,
+        open: best.open, shipAgl: g.agl, p, flown, vz: g.wAir, verts: cb.info().birdVerts };
+    }, [pose.knot, pose.knotMin ?? 12, framing(pose.width / pose.height), KNOT_BAND]);
   }
 
   const shot = await page.screenshot({ type: 'png' });
 
-  if (knotSeen !== null) {
+  if (knotSeen !== null && !knotSeen.unqualified) {
     // What the flock paints, measured by taking it away. Every other way of asking -- count the dark
     // pixels where the birds should be -- depends on what is behind them, and a knot across a valley is
     // seen against hedgerows darker than a bird. So: the same camera, the same instant, the colony put
@@ -486,6 +601,12 @@ for (const pose of selected) {
   if (pose.knot !== undefined) {
     if (knotSeen === null) {
       errors.push('fifteen minutes of a working sky, and no pocket of it held four birds in the air together');
+    } else if (knotSeen.unqualified) {
+      errors.push(`the densest knot in fifteen minutes held ${knotSeen.n} birds, seen from a stand with`
+        + ` ${Math.round(knotSeen.open)} m of clear air in front of the lens and`
+        + ` ${Math.round(knotSeen.clear)} m to the nearest cloud: the pose asks for`
+        + ` ${knotSeen.needOpen} m of clear foreground, and a bird crossing the lens is tens of pixels`
+        + ' across and paints the picture, which is the one difference no tolerance can excuse');
     } else {
       const px = ((knotSeen.p.x + 1) / 2) * pose.width;
       const py = ((1 - knotSeen.p.y) / 2) * pose.height;
@@ -493,20 +614,45 @@ for (const pose of selected) {
         errors.push(`the busiest pocket of air in the valley held ${knotSeen.n} birds, fewer than the 10`
           + ' that make a knot read as one thing rather than as several');
       }
+      if (knotSeen.big < 10) {
+        errors.push(`only ${knotSeen.big} birds in the valley are within 194 m of this eye, so this frame`
+          + ' cannot show a flock: at that range a drawn swift is under 12 px and the cue is not visible');
+      }
       if (!Number.isFinite(knotSeen.p.x) || Math.abs(knotSeen.p.x) > 0.7
-        || Math.abs(knotSeen.p.y) > 0.4) {
-        errors.push(`the knot is projected at x ${knotSeen.p.x}, y ${knotSeen.p.y}, which is not inside`
-          + ' the frame it is meant to be read in');
+        || knotSeen.p.y < KNOT_BAND.min || knotSeen.p.y > KNOT_BAND.max) {
+        errors.push(`the knot is projected at x ${knotSeen.p.x}, y ${knotSeen.p.y}, outside the x ±0.7`
+          + ` and y ${KNOT_BAND.min}-${KNOT_BAND.max} this pose holds. The horizon sits at y`
+          + ` ${HORIZON_FRAC}, so under ${KNOT_BAND.min} the birds are against the haze line and the`
+          + ' frame is not a picture of a flock');
       }
       if (knotSeen.bare !== 0) {
         errors.push(`the colony was put back on the ground and ${knotSeen.bare} bird vertices are still drawn`);
       }
-      if (knotSeen.footprint < 0.0008) {
+      // The floor is low on purpose. A swift is drawn as a dihedral, so seen from the height a glider
+      // works at it is a hairline, and the ink a flock lays down is a fraction of its bounding box:
+      // every frame measured today put the whole flock between 0.04 and 0.22 per cent of the picture.
+      // What says the cue is *near enough to count* is `big` above; this only proves the birds are
+      // painted at all, which is the thing a baseline recorded over a moving camera could not.
+      if (knotSeen.footprint < 0.0004) {
         errors.push(`the whole flock changes ${(knotSeen.footprint * 100).toFixed(3)}% of this frame:`
           + ' it is simulated, painted, and not visible');
       }
-      console.log(`  knot of ${knotSeen.n} at ${Math.round(knotSeen.alt)} m, ${Math.round(knotSeen.clear)} m`
-        + ` from the nearest cloud, ship at ${Math.round(knotSeen.shipAgl)} m agl after looking`
+      // The other edge of the same claim. The tolerance this frame is compared with is derived from
+      // how much of the picture the flock covers, so a flock in the foreground could otherwise excuse
+      // its own confetti; 3 per cent is what the knot at these stand-off ranges paints on a frame.
+      if (knotSeen.footprint > 0.03) {
+        errors.push(`the flock paints ${(knotSeen.footprint * 100).toFixed(2)}% of this frame, over the`
+          + ' 3% the pose allows -- birds are in the foreground rather than at a distance');
+      }
+      if (knotSeen.shipAgl < 100) {
+        errors.push(`the ship is ${Math.round(knotSeen.shipAgl)} m above the ground it was placed on,`
+          + ' under the 100 m that keeps a knot frame from being a picture of a hillside');
+      }
+      console.log(`  knot of ${knotSeen.n} at ${Math.round(knotSeen.alt)} m, ${knotSeen.range} m out,`
+        + ` ${knotSeen.big} birds within 194 m of the lens,`
+        + ` ${Math.round(knotSeen.clear)} m from the nearest cloud,`
+        + ` ${Math.round(knotSeen.open)} m of empty air in front of the lens,`
+        + ` ship at ${Math.round(knotSeen.shipAgl)} m agl after looking`
         + ` ${knotSeen.flown} s for it, its middle at ${Math.round(px)},${Math.round(py)} px of`
         + ` ${pose.width}x${pose.height}, and the flock can be painted over`
         + ` ${((knotSeen.allowance ?? knotSeen.footprint) * 100).toFixed(2)} per cent of it; the flock paints`
