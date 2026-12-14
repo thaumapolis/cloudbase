@@ -530,18 +530,23 @@ float vnoise(vec2 p) {
   return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
              mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
 }
-// The tones of lowland England from a kilometre up: lea, stubble, bare, arable green, pasture,
-// and the two browns of a field being got ready.  They sit close together on purpose.  A real
-// landscape is a family of similar greens, and the wide-contrast palette is what makes a
-// generated one look like a quilt.
+// The tones of lowland England from a kilometre up: the oilseed rape that is the loudest field in
+// any May, lea, barley, stubble, arable green, pasture, bare ground, and the two dark fields --
+// beet and maize stubble -- that read as holes in the patchwork.  They are a family, not a
+// rainbow: the range went up on 2026-12-14 because every field at 1.06 of full green, mixed 50 per
+// cent toward its parish, came out one muddy olive and the valley read as a painted floor.  The
+// extremes are rare on purpose (rape 9 per cent of fields, the dark pair 16 per cent together) so
+// the eye still reads a parish before it reads a field.
 vec3 crop(float h) {
-  if (h < 0.16) return vec3(0.335, 0.395, 0.200);
-  if (h < 0.31) return vec3(0.445, 0.485, 0.255);
-  if (h < 0.45) return vec3(0.600, 0.555, 0.330);
-  if (h < 0.57) return vec3(0.265, 0.370, 0.190);
-  if (h < 0.70) return vec3(0.520, 0.470, 0.350);
-  if (h < 0.84) return vec3(0.400, 0.455, 0.240);
-  return vec3(0.555, 0.520, 0.390);
+  if (h < 0.09) return vec3(0.688, 0.636, 0.268);
+  if (h < 0.24) return vec3(0.335, 0.395, 0.200);
+  if (h < 0.37) return vec3(0.500, 0.520, 0.290);
+  if (h < 0.50) return vec3(0.615, 0.570, 0.350);
+  if (h < 0.60) return vec3(0.245, 0.350, 0.175);
+  if (h < 0.72) return vec3(0.530, 0.480, 0.360);
+  if (h < 0.84) return vec3(0.395, 0.450, 0.235);
+  if (h < 0.92) return vec3(0.540, 0.500, 0.375);
+  return vec3(0.185, 0.275, 0.150);
 }
 // How wide a field is at this point, in metres, on each of the two axes.  Two decisions, because
 // the landscape made two.  A parish enclosed at one moment at one scale -- medieval 120 m or
@@ -619,8 +624,9 @@ void main() {
   float edge = min(min(f.x, 1.0 - f.x) * g.x, min(f.y, 1.0 - f.y) * g.y);
   vec3 col = crop(hash(cell));
   // Every field in the parish is a bit the same colour, which is what a landscape of ten
-  // thousand small decisions by ten thousand tenants actually looks like.
-  col = mix(col, crop(hash(floor(R / 1900.0))), 0.50);
+  // thousand small decisions by ten thousand tenants actually looks like.  This was half; half was
+  // also what flattened the whole valley to one tone, and the parish still holds with less.
+  col = mix(col, crop(hash(floor(R / 1900.0))), 0.34);
   col = mix(col, vec3(0.255, 0.315, 0.200), step(0.78, parish) * 0.6);
   col = mix(col, vec3(0.500, 0.465, 0.355), step(parish, 0.10) * 0.5);
   // Soil, dryness and the wet corner at the bottom of each field, on a scale of eighty metres, and
