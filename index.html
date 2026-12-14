@@ -1217,7 +1217,17 @@ void main() {
   // away from the eye, near its own rim, it dissolves into the sky that is actually behind it.
   float body = 1.0 - smoothstep(2.4, 5.6, vSpread);   // the fed distribution ends at 2.8
   float outline = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 1.6);
-  col = mix(sky, col, clamp(vThin, 0.0, 1.0) * mix(1.0, 1.0 - 0.92 * outline, 1.0 - body));
+  // How much of a cloud there is HERE, as opposed to how much of one this pile is. Multiplying
+  // the opacity straight onto the colour says a thinning cumulus is a uniformly translucent one,
+  // and a fifth of a cloud painted evenly is a sheet of film with a cut edge -- which is how every
+  // remnant in this sky read, including the one that fills the phone's opening frame. A decaying
+  // cumulus does not thin evenly: it leaves whole pieces and clear air between them, and the field
+  // that already walls off its base is the nearest thing this model has to where those pieces are.
+  // So the rag argues with the opacity, at an amplitude that is the OPACITY'S OWN shortcoming --
+  // (1 - vThin) -- which is what makes a fed cloud, whose opacity is one, provably untouched by any
+  // of this, and a fifth of a cloud swing clean between substance and nothing.
+  float fill = clamp(vThin + (rag - 0.5) * 2.6 * (1.0 - vThin), 0.0, 1.0);
+  col = mix(sky, col, fill * mix(1.0, 1.0 - 0.92 * outline, 1.0 - body));
   // Once the eye is inside, the inside of the shell is the wrong thing to show: the far wall is
   // nine tens-of-metres away, not one, and the surface between is droplets. This is what stops
   // flying into a cumulus painting the faceted grey room this used to.
