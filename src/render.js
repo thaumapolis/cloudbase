@@ -1052,6 +1052,62 @@ void main() {
   frag = vec4(lit, min(uAlpha * (1.0 - 0.55 * vUp * vUp) + uAlpha * 1.6 * exp(-vUp * 26.0), 1.0));
 }`;
 
+/*
+ * The flock, drawn as one triangle soup in world space.
+ *
+ * A bird is six triangles and two hundred birds are one draw call, which is the wrong way round for
+ * a hero object and the right way round for a swarm: nothing here needs a matrix, a normal or a
+ * texture, and the whole pass costs less than one cumulus. What they need instead is to read as
+ * *animals at a distance*, which is a question about contrast against whatever is behind them -- so
+ * the only shading they get is the haze they are seen through, and the haze is the colour of the
+ * sky's floor because anything far enough to be fogged is near the horizon line.
+ */
+/**
+ * The least a bird may span, as a fraction of the frame's height: four pixels at 900, three and a half
+ * on a phone held upright.
+ *
+ * A decision about the eye rather than about the animal, and the second one in this file -- the
+ * silhouette is already drawn about seven times life size. Both exist because the screen cannot show
+ * what a pilot sees: at 0.42 m and a kilometre a swift is a tenth of a pixel here, and the acuity that
+ * would resolve it is not the acuity a 900-pixel window has. What has to survive at a kilometre is the
+ * mark, because the mark is the instrument. The floor is applied only where the geometry would fall
+ * under it, so a bird overhead is still the size of a bird and one at the edge of sight is the size of
+ * a dot rather than of nothing -- and it is why the flock cannot be vouched for by comparing a frame
+ * with itself: measured by putting the colony back on the ground, the scattered flock changes 0.10 per
+ * cent of a 1440x900 frame and a knot changes 3.4, so `tools/capture.mjs` measures the cue that way.
+ */
+const BIRD_FLOOR = 0.0045;
+
+const VS_BIRD = `#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in float aShade;
+uniform mat4 uVP;
+uniform vec3 uCam;
+out float vShade;
+out float vFog;
+void main() {
+  vShade = aShade;
+  vFog = clamp(1.0 - exp(-pow(distance(aPos, uCam) / 9500.0, 1.7)), 0.0, 1.0);
+  gl_Position = uVP * vec4(aPos, 1.0);
+}`;
+
+const FS_BIRD = `#version 300 es
+precision highp float;
+in float vShade;
+in float vFog;
+uniform vec3 uFogGround;
+uniform float uBlind;
+out vec4 frag;
+void main() {
+  // A swift against a bright sky is a dark mark, not a lit object. The one distinction worth keeping
+  // is between the body, which is nearly black, and a wing held between you and the sun, which lets
+  // a little through -- that difference is why a flock seen from below is patchy rather than solid,
+  // and it is the only reason this shader exists instead of a flat colour.
+  vec3 ink = mix(vec3(0.045, 0.050, 0.065), vec3(0.145, 0.150, 0.175), vShade);
+  vec3 col = mix(ink, uFogGround, vFog);
+  frag = vec4(mix(col, vec3(0.86, 0.88, 0.92), clamp(uBlind, 0.0, 1.0)), 1.0);
+}`;
+
 function compile(gl, type, src) {
   const sh = gl.createShader(type);
   gl.shaderSource(sh, src);
@@ -1427,6 +1483,12 @@ export function createRenderer(canvas, heightmap) {
   // come into it, and a grey smear against the horizon when you do not; 140 m across and 620 m
   // up stays a line, which is all a turnpoint marker has ever needed to be.
   const marker = makeMeshMesh(markerMesh(45, 520));
+  const bird = program(gl, VS_BIRD, FS_BIRD, ['uVP', 'uCam', 'uFogGround', 'uBlind']);
+  // Six triangles and four floats a vertex, and the buffer is sized from the flock it is told to
+  // draw the first time round, so the count lives in one place (`Flock`) instead of two. There is
+  // one flock per launch, which is why this is allocated once rather than grown.
+  let birdBuf = null;
+  let birdData = null;
 
   const vp = new Float32Array(16);
   const view = new Float32Array(16);
@@ -1673,6 +1735,37 @@ export function createRenderer(canvas, heightmap) {
       drawn.triangles += n * CLOUD_TRIS;
     }
     gl.bindVertexArray(null);
+
+    // --- the flock: where the lift is, with nothing asked of the HUD.
+    if (v.flock !== null && v.flock !== undefined) {
+      if (birdData === null) {
+        birdData = new Float32Array(v.flock.vertices * 4);
+        birdBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, birdBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, birdData.byteLength, gl.DYNAMIC_DRAW);
+      }
+      const nv = v.flock.fill(birdData, eye, (h / 2) / tanY, h * BIRD_FLOOR);
+      if (nv > 0) {
+        gl.useProgram(bird.p);
+        gl.uniformMatrix4fv(bird.u.uVP, false, vp);
+        gl.uniform3f(bird.u.uCam, eye[0], eye[1], eye[2]);
+        gl.uniform3f(bird.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
+        // The flock is at a kilometre, not inside a cumulus with the eye, so it pales rather than
+        // vanishing -- and it has to keep some contrast, because the birds are the thing a pilot in
+        // a cloud is flying *toward*.
+        gl.uniform1f(bird.u.uBlind, clamp(blind * Math.exp(-300 / CLOUD_VIS), 0, 1));
+        gl.bindBuffer(gl.ARRAY_BUFFER, birdBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, birdData.subarray(0, nv * 4));
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 16, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 12);
+        gl.drawArrays(gl.TRIANGLES, 0, nv);
+        drawn.birdVerts = nv;
+      } else {
+        drawn.birdVerts = 0;
+      }
+    }
 
     // --- the glider
     const g = v.glider;

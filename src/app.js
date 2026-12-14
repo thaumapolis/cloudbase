@@ -16,10 +16,11 @@
  */
 import { generateHeightmap, heightAt, FIELD } from './terrain.js';
 import { Sky, LCL, SUBSIDENCE, windAt } from './sky.js';
+import { Flock } from './birds.js';
 import { Glider, cruise, densityRatio, sink } from './glider.js';
 import { createRenderer, SUN } from './render.js';
 import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
-import { clamp, wrapAngle } from './util.js';
+import { clamp, rng, wrapAngle } from './util.js';
 import { CAM_ROLL, framing, rolledUp } from './cam.js';
 
 const SIM_DT = 1 / 60;
@@ -30,6 +31,8 @@ const AIR_SINK = -SUBSIDENCE;
 export const world = {
   height: null,
   sky: null,
+  /** The swifts. `birds.js`; their positions are a read-out of the same field the variometer reads. */
+  flock: null,
   glider: null,
   task: null,
   day: 0,
@@ -43,6 +46,8 @@ export const world = {
   blind: 0,
   /** Edge trigger, so entering cloud is announced once and not every frame you are in it. */
   inCloud: false,
+  /** The same, for the swifts: the sentence about them is worth one telling per day. */
+  birdsSaid: false,
   captionUntil: 0,
   landed: null,
   stats: { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 },
@@ -71,6 +76,12 @@ export function launch(day) {
   // The task is set from the day's own sky: every turnpoint lands on a heat source, and the heat
   // sources are where the insolation put them, so the route is a promise the model can keep.
   world.task = taskOfDay(day, world.sky.sources, world.height);
+  // The colony belongs to the valley, not to the flight: same seed, same birds, and four minutes of
+  // morning run before the first frame, because the first frame is the one every stranger looks at and
+  // a flock that has only just been scattered has not found anything yet. See `Flock.warm` for why the
+  // sky is stepped with them, and why four minutes rather than seven.
+  world.flock = new Flock(rng(DAY_SEED + day * 31), world.height);
+  world.flock.warm(world.sky, 240);
   const first = world.task.marks[1];
   const start = { x: FIELD.x + 2600, z: FIELD.z - 600 };
   // Nine hundred metres over the ground the aircraft is standing on. This used to measure the
@@ -87,6 +98,7 @@ export function launch(day) {
   world.stats = { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 };
   world.turnTrap = 0;
   world.turnTrapSaid = null;
+  world.birdsSaid = false;
   camInit();
   say('Nine hundred metres and no engine. The ridge is ahead: high ground, and the air coming up off it.', 7);
 }
@@ -170,11 +182,28 @@ function step(dt) {
   if (world.sky === null) return;
   const g = world.glider;
   world.sky.step(dt);
+  world.flock.step(dt, world.sky);
   const stick = world.handsOff ? NO_STICK : stickNow();
   const ground = heightAt(world.height, g.x, g.z);
   g.step(stick, dt, world.sky, ground);
   world.time += dt;
   world.stats.time = world.time;
+
+  // The birds are the one part of the sky that works without a cloud, and they are the easiest thing
+  // on the screen to mistake for specks of dirt on the canopy. So the game says what they are the
+  // first time a knot is close enough that the player is looking at it, and says it once.
+  if (!world.birdsSaid && world.time > 12) {
+    const knot = world.flock.nearestKnot(g.x, g.z, g.alt, 900);
+    if (knot !== null && knot.n >= 10) {
+      world.birdsSaid = true;
+      // The height is in the sentence because the knot usually is not at yours: a flock works the whole
+      // depth of a column and the mark you can see is rarely the lift you are in.
+      const dy = Math.abs(knot.up) < 150 ? null : Math.round(knot.up / 50) * 50;
+      say(`Swifts. They eat what the air carries up, so a knot of them is rising air you cannot see`
+        + ` -- ${Math.round(knot.d / 100) / 10} km that way${dy === null ? '' : `, ${Math.abs(dy)} m `
+          + `${dy > 0 ? 'above' : 'below'} you`}. Fly into it.`, 7);
+    }
+  }
 
   const w = g.wAir;
   world.recentLift = Math.max(world.recentLift * (1 - dt / 25), w);
@@ -499,6 +528,7 @@ function renderFrame() {
     // The sky's own weather, for the one thing the sky shader cannot derive: which way the ice at
     // nine kilometres is being pulled. Same wind the cumulus lean by, a thousand metres higher.
     wind: windAt(LCL + 1000),
+    flock: world.flock,
     glider: { x: g.x, y: g.alt, z: g.z, heading: g.heading, gamma: g.gamma, bank: g.bank },
     markers,
     blind,
@@ -642,6 +672,27 @@ window.cloudbase = {
       return { x: Number(n.x.toFixed(3)), y: Number(n.y.toFixed(3)) };
     };
     return { centre: at(0, 0), left: at(lx, lz), right: at(-lx, -lz) };
+  },
+  /**
+   * Where a point in the world lands on the screen, in the same -1..1 the renderer works in, with
+   * `w > 0` meaning in front of the eye.
+   *
+   * Poses need this: `flock` says where the birds are and the camera says what that looks like, and a
+   * screenshot of a subject off the edge of the frame is a wasted picture. `shipFrame` does the same
+   * for the aircraft; this does it for anything.
+   */
+  project(x, y, z) {
+    renderFrame();
+    return renderer.project(x, y, z);
+  },
+  /**
+   * How high the ground is at a point, in metres above sea level.
+   *
+   * Poses need this: a knot of birds at 290 m is a fine thing to fly to over a plain and a hillside to
+   * stand on if the field happens to be high there, and only the heightmap knows which.
+   */
+  ground(x, z) {
+    return heightAt(world.height, x, z);
   },
   /** What the renderer says it drew, after painting one more frame. */
   info() {

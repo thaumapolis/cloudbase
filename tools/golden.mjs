@@ -89,7 +89,12 @@ export async function horizonStep(page, shot) {
  * covers that and nothing else: 0.2% of a 1440x900 frame is about 2,600 pixels, which is
  * the text edges, and one moved panel is tens of thousands.
  *
- * @returns {Promise<string|null>} null when they agree, otherwise where they do not.
+ * The counts come back whether or not the pair agrees, because the same subtraction answers a
+ * second question when the two frames are the same sky with one thing switched off: that is how the
+ * flock's footprint in a frame gets measured, and it is the difference between a cue and a rumour.
+ *
+ * @returns {Promise<object>} how many pixels differ, of how many, and where -- plus `message`, which
+ *   is null when the pair agrees within `maxDiffFraction` and says where they do not otherwise.
  */
 export async function compareGolden(page, shot, baseline, { maxDiffFraction = 0.002 } = {}) {
   const result = await page.evaluate(async ([a, b]) => {
@@ -136,11 +141,20 @@ export async function compareGolden(page, shot, baseline, { maxDiffFraction = 0.
     return { differing, total: da.length / 4, box: differing > 0 ? [minX, minY, maxX, maxY] : null };
   }, [shot.toString('base64'), baseline.toString('base64')]);
 
-  if (result.sizeMismatch) return `the frame is a different size: ${result.sizeMismatch}`;
   const fraction = result.differing / result.total;
-  if (fraction <= maxDiffFraction) return null;
+  if (result.sizeMismatch !== undefined) {
+    return { differing: -1, total: -1, fraction: 1, box: null,
+      message: `the frame is a different size: ${result.sizeMismatch}` };
+  }
   const [x0, y0, x1, y1] = result.box ?? [];
-  return `${result.differing}/${result.total} pixels differ (${(fraction * 100).toFixed(2)}%,`
-    + ` tolerance ${(maxDiffFraction * 100).toFixed(2)}%)`
-    + (result.box ? `; changed region x:${x0}-${x1} y:${y0}-${y1}` : '');
+  return {
+    differing: result.differing,
+    total: result.total,
+    fraction,
+    box: result.box,
+    message: fraction <= maxDiffFraction ? null
+      : `${result.differing}/${result.total} pixels differ (${(fraction * 100).toFixed(2)}%,`
+        + ` tolerance ${(maxDiffFraction * 100).toFixed(2)}%)`
+        + (result.box ? `; changed region x:${x0}-${x1} y:${y0}-${y1}` : ''),
+  };
 }

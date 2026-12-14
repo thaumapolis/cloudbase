@@ -32,6 +32,14 @@ const POSES = [
     claim: 'hands-off cruise at the speed the polar says to fly' },
   { name: 'turn', width: 1440, height: 900, seconds: 10, stick: [0.35, 0],
     claim: 'a hard turn, with the horizon tilted and the whole wing still in frame' },
+  // The flock is the one readout of lift that works when there is no cloud, so one judged frame has to
+  // hold a knot rather than a scatter: `knot` is how far off the densest pocket of birds in the valley
+  // the ship is put, at the birds' own height, looking across them, and the pose prefers a pocket with
+  // no cloud within 900 m because that is the claim the instrument card makes. What it then insists on
+  // is not that birds exist -- `birds.test.mjs` proves that far better than a picture can -- but that
+  // they are in this frame, near enough to count, and dark enough in it to be flown to.
+  { name: 'knot', width: 1440, height: 900, seconds: 180, knot: 700,
+    claim: 'a knot of swifts marking the lift, dark on the sky enough to fly to' },
   { name: 'portrait', width: 390, height: 844, dsf: 2, touch: true, seconds: 10,
     claim: 'a phone held upright: the aircraft, the bar, and the leg panel, none of them clipped' },
   // A 390 px screen has no room beside a card, so on a phone the aircraft waits behind it; the
@@ -64,7 +72,7 @@ const POSES = [
   // What this pose deliberately does NOT claim is the caption. The warning lives eight seconds and
   // the saturated core of a cumulus is hundreds of metres across: a pilot who flew deep in cannot be
   // out that fast, so the exit is flown here in silence, which is what the game actually does.
-  { name: 'margin', width: 1440, height: 900, seconds: 8, inCloud: 1.06, blindTo: [0.52, 0.62],
+  { name: 'margin', width: 1440, height: 900, seconds: 8, inCloud: 0, blindTo: [0.52, 0.62],
     horizon: [5, 10],
     claim: 'leaving a cumulus: the model calls the eye blind and the horizon is already back' },
 ];
@@ -142,9 +150,12 @@ for (const pose of POSES) {
       // Pointed away from the pile, because the frame is the way out.
       if (blindTo !== null) g.heading = 0;
       for (let i = 0; i < 4; i += 1) window.cloudbase.step(0.5);
-      // Then fly until the model calls the frame as blind as the pose asks.
+      // Then fly until the model calls the frame as blind as the pose asks. Outward from the middle is
+      // the direction this frame is about, and it is robust in a way that standing at a fraction of the
+      // cloud's own radius was not: on a day whose biggest pile stood somewhere else, that arithmetic
+      // left the ship in clear air and the pose reported blindness 0.00 while asserting 0.52-0.62.
       let extra = 0;
-      while (blindTo !== null && w.blind > blindTo[1] && extra < 20) {
+      while (blindTo !== null && w.blind > blindTo[1] && extra < 90) {
         window.cloudbase.step(0.2);
         extra += 0.2;
       }
@@ -353,10 +364,127 @@ for (const pose of POSES) {
       + ` | ${settledWalk}s flown out`);
   }
 
+  let knotSeen = null;
+  if (typeof pose.knot === 'number') {
+    knotSeen = await page.evaluate(([range, want]) => {
+      const cb = window.cloudbase;
+      const w = cb.world;
+      const STANDS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      // Knots come and go with the sky, so this pose is a moment looked for rather than a number of
+      // seconds hoped for: fly the day until some pocket of air holds `want` birds at once, and report
+      // which moment that turned out to be. Two candidates are kept, because the frame is worth more
+      // when it is making the game's actual claim -- birds marking lift that no cloud has marked --
+      // and a knot under open sky is that claim. `bestSky` is that frame; `bestAny` is what the valley
+      // could do at all, which a failed pose prints rather than hiding.
+      let bestAny = null;
+      let bestSky = null;
+      let flown = 0;
+      const cloudClear = (x, z) => {
+        let near = Infinity;
+        for (const c of w.sky.clouds) {
+          if (c.opacity < 0.25) continue;
+          near = Math.min(near, Math.hypot(x - c.x, z - c.z) - c.r);
+        }
+        return near;
+      };
+      for (let t = 0; t < 900; t += 1) {
+        cb.step(1, false);
+        flown += 1;
+        for (const b of w.flock.air) {
+          const mass = w.flock.mass(b);
+          if (mass.n < 4) continue;
+          // What makes this knot photographable is not how high the birds are but how much air there is
+          // under the aircraft that has to look at them: the camera flies level with the ship, so the
+          // knot and the eye have to be at about the same height, and on a day whose columns stand over
+          // the ridge that leaves the frame to the ground. The first recording of this pose was the
+          // aircraft at 29 m above a hillside, which is a picture of a hillside.
+          let under = Infinity;
+          for (const [dx, dz] of STANDS) under = Math.min(under, cb.ground(mass.x + dx * range, mass.z + dz * range));
+          if (mass.alt - under < 150) continue;
+          const here = { ...mass, under, clear: cloudClear(mass.x, mass.z) };
+          if (bestAny === null || here.n > bestAny.n) bestAny = here;
+          if (here.clear > 900 && (bestSky === null || here.n > bestSky.n)) bestSky = here;
+        }
+        if (bestSky !== null && bestSky.n >= want) break;
+      }
+      if (bestAny === null) return null;
+      const best = bestSky !== null && bestSky.n >= want ? bestSky : bestAny;
+      // Stand on the side of the column with least ground under it, and look back at the knot.
+      const g = w.glider;
+      let stand = null;
+      for (const [dx, dz] of STANDS) {
+        const x = best.x + dx * range;
+        const z = best.z + dz * range;
+        const under = cb.ground(x, z);
+        if (stand === null || under < stand.under) stand = { x, z, under };
+      }
+      g.x = stand.x;
+      g.z = stand.z;
+      g.alt = best.alt;
+      g.heading = Math.atan2(best.z - stand.z, best.x - stand.x);
+      // The sentence about the birds is told once a day, and a judged frame whose whole subject is that
+      // sentence has to be the frame that tells it. Re-arming is the placement's own claim -- this is
+      // the first knot this flight has been near enough to notice -- and the distance and the height in
+      // the caption are then computed by the model at this instant rather than written into the pose.
+      w.birdsSaid = false;
+      for (let i = 0; i < 6; i += 1) cb.step(0.2, false);
+      cb.step(0.2, true);
+      const p = cb.project(best.x, best.alt, best.z);
+      return { n: best.n, alt: best.alt, clear: best.clear,
+        shipAgl: g.agl, p, flown, vz: g.wAir, verts: cb.info().birdVerts };
+    }, [pose.knot, pose.knotMin ?? 12]);
+  }
+
   const shot = await page.screenshot({ type: 'png' });
-  // The words are only worth printing if the frame agrees with them, and the frame is the thing a
-  // player believes. Both ends of the claim are pinned: the caption is on screen while the horizon
-  // is still faint, and it is gone by the time the deep frame says it is gone.
+
+  if (knotSeen !== null) {
+    // What the flock paints, measured by taking it away. Every other way of asking -- count the dark
+    // pixels where the birds should be -- depends on what is behind them, and a knot across a valley is
+    // seen against hedgerows darker than a bird. So: the same camera, the same instant, the colony put
+    // back on the ground, and the subtraction is the cue.
+    const bare = await page.evaluate(() => {
+      const w = window.cloudbase.world;
+      for (const b of w.flock.birds) b.grounded = true;
+      window.cloudbase.step(0, true);
+      return window.cloudbase.info().birdVerts;
+    });
+    const foot = await compareGolden(page, shot, await page.screenshot({ type: 'png' }),
+      { maxDiffFraction: 0 });
+    knotSeen.bare = bare;
+    knotSeen.footprint = foot.fraction;
+  }
+
+  if (pose.knot !== undefined) {
+    if (knotSeen === null) {
+      errors.push('fifteen minutes of a working sky, and no pocket of it held four birds in the air together');
+    } else {
+      const px = ((knotSeen.p.x + 1) / 2) * pose.width;
+      const py = ((1 - knotSeen.p.y) / 2) * pose.height;
+      if (knotSeen.n < 10) {
+        errors.push(`the busiest pocket of air in the valley held ${knotSeen.n} birds, fewer than the 10`
+          + ' that make a knot read as one thing rather than as several');
+      }
+      if (!Number.isFinite(knotSeen.p.x) || Math.abs(knotSeen.p.x) > 0.7
+        || Math.abs(knotSeen.p.y) > 0.4) {
+        errors.push(`the knot is projected at x ${knotSeen.p.x}, y ${knotSeen.p.y}, which is not inside`
+          + ' the frame it is meant to be read in');
+      }
+      if (knotSeen.bare !== 0) {
+        errors.push(`the colony was put back on the ground and ${knotSeen.bare} bird vertices are still drawn`);
+      }
+      if (knotSeen.footprint < 0.0008) {
+        errors.push(`the whole flock changes ${(knotSeen.footprint * 100).toFixed(3)}% of this frame:`
+          + ' it is simulated, painted, and not visible');
+      }
+      console.log(`  knot of ${knotSeen.n} at ${Math.round(knotSeen.alt)} m, ${Math.round(knotSeen.clear)} m`
+        + ` from the nearest cloud, ship at ${Math.round(knotSeen.shipAgl)} m agl after looking`
+        + ` ${knotSeen.flown} s for it, its middle at ${Math.round(px)},${Math.round(py)} px of`
+        + ` ${pose.width}x${pose.height}; the flock paints`
+        + ` ${(knotSeen.footprint * 100).toFixed(2)}% of the frame (${knotSeen.verts} vertices drawn),`
+        + ` variometer ${knotSeen.vz.toFixed(1)} m/s`);
+    }
+  }
+
   if (pose.horizon !== undefined) {
     const hz = await horizonStep(page, shot);
     if (hz.step < pose.horizon[0] || hz.step > pose.horizon[1]) {
@@ -375,11 +503,11 @@ for (const pose of POSES) {
       errors.push(`no baseline at tests/golden/${pose.name}.png -- record it with UPDATE_GOLDEN=1`);
     } else {
       const diff = await compareGolden(page, shot, readFileSync(baseline));
-      if (diff !== null) {
+      if (diff.message !== null) {
         const where = path.join(SHOTS, `${pose.name}-diff.png`);
         mkdirSync(path.dirname(where), { recursive: true });
         await page.screenshot({ path: where });
-        errors.push(`${diff}; this run written to ${path.relative(ROOT, where)}`);
+        errors.push(`${diff.message}; this run written to ${path.relative(ROOT, where)}`);
       }
     }
   }
