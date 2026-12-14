@@ -448,9 +448,18 @@ function renderFrame() {
   const blind = world.sky === null ? 0 : world.sky.blindness(view.eye[0], view.eye[1], view.eye[2]);
   if (blind > 0.5 && !world.inCloud) {
     world.inCloud = true;
-    say('Inside the cloud — there is no horizon here. Fly the variometer until the wingtip finds the sky again.', 8);
+    // Measured on a straight flight out of the densest cloud of the day (see the README): the
+    // horizon's edge is down to 3 levels of contrast -- invisible over a flat field -- at blindness
+    // 0.81, and it is still 8 levels, faint but there, at the 0.5 this fires at. So the sentence
+    // says the sky is GOING rather than that it has gone, which is true for the whole band this
+    // caption is on screen for, and keeps the warning early enough to be acted on.
+    say('Inside the cloud — the sky is going. Fly on the variometer until the wingtip finds the horizon again.', 8);
   } else if (blind < 0.3 && world.inCloud) {
     world.inCloud = false;
+    // The other half of the promise, which used to pass in silence: at 0.3 the horizon is back at
+    // 12 levels, and a player who has just flown blind needs to be told that the picture they can
+    // trust has returned, rather than having to notice it.
+    say('Out of the cloud — the horizon is back.', 5);
   }
   world.blind = blind;
   const markers = [];
