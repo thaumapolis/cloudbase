@@ -22,7 +22,7 @@
  * the picture is as crisp on a phone at 3x as on a desktop, which is the whole point: a blurry
  * landscape is the cheapest way to make a real simulation look like a toy.
  */
-import { BLIND_ENVELOPE, CLOUD_VIS, SOLID_FLOOR, SOLID_SPAN } from './sky.js';
+import { BLIND_ENVELOPE, CLOUD_VIS, SOLID_FLOOR, SOLID_SPAN, solid } from './sky.js';
 import { MAP_SIZE, MAP_SAMPLES, FIELD, riverZ } from './terrain.js';
 import { perspective, lookAt, multiply } from './mats.js';
 import { clamp } from './util.js';
@@ -796,7 +796,7 @@ void main() {
   float deep = depthInto(uCam - vec3(iBody.x, iBody.y + iShape.x * 0.5, iBody.z),
                          max(iBody.w * BLIND_ENVELOPE, 1.0), max(iShape.x * 0.5, 1.0));
   vInside = deep <= 0.0 ? 0.0
-    : clamp((vThin - BLIND_FLOOR) / BLIND_SPAN, 0.0, 1.0) * (1.0 - exp(-deep / BLIND_VIS));
+    : 1.0 - exp(-deep * clamp((vThin - BLIND_FLOOR) / BLIND_SPAN, 0.0, 1.0) / BLIND_VIS);
   // Airmass is not one number per cloud.  The haze that does this fading sits in the lowest
   // kilometre or two of the air, so the base of a cloud twenty kilometres out looks through a good
   // deal more of it than the crown does.  With one value for the whole pile the shaded base kept
@@ -836,6 +836,7 @@ uniform vec3 uShade;
 uniform vec3 uZenith;
 uniform vec3 uHorizon;
 uniform float uBlind;   // Sky.blindness at the eye -- see GLSL_BLIND
+uniform float uFar;     // 1.0 on the pass that draws the far walls -- see the two draws in draw()
 out vec4 frag;
 ${GLSL_NOISE3}
 ${GLSL_BLIND}
@@ -875,6 +876,11 @@ float octaveVis(float freq, float px) {
 //  to zero, so a cloud with little water in it fades out towards its own edge instead of being cut
 //  by the mesh, while a fed one with a kilometre across its middle is opaque there and gives up
 //  only the few metres of chord that its rim really is.
+//
+//  Note what it does NOT do: it answers for the envelope and the direction, not for the point on
+//  the skin, so the near wall and the far wall of one pile are handed the SAME length.  That is the
+//  right question for a ray that enters and leaves, and it is why FS_CLOUD credits only one of the
+//  two walls -- see uFar.
 float chordThrough(vec3 u, vec3 axes, vec3 ray) {
   vec3 rs = ray / axes;
   float A = dot(rs, rs);
@@ -999,13 +1005,13 @@ void main() {
   // outside, ragged between.
   float hem = floorShade * vFloor
             * smoothstep(0.58, 1.0, clamp(vRad + (rag - 0.5) * 0.22, 0.0, 1.8));
-  // Only where the sky is genuinely what this pixel would show without the cloud.  The pass is
-  // opaque -- one fragment, no alpha, nothing behind it in the buffer to blend with -- so mixing
-  // toward sky colour is only honest when the ray actually leaves the ground: a base BELOW the
-  // eye hangs its hem over fields and would be punched full of blue holes.  A base you look UP at
-  // is the case that matters, because that is the only angle a cumulus floor is ever seen from.
-  float aboveEye = smoothstep(-0.01, 0.05, ray.y);
-  col = mix(col, sky, clamp(vFog + hem * aboveEye * 0.85, 0.0, 1.0));
+  // Airmass is a statement about colour; thinness is a statement about alpha.  Now that this pass
+  // blends, they are kept apart on purpose: the haze between here and the pile fades the cloud
+  // toward the sky behind it, and the hem of a base with only tens of metres of water in it gives
+  // the pixel BACK -- to the fields, to the next pile, to whatever the world actually put there --
+  // rather than painting sky over it.  Painting is what the opaque version had to do, and a base
+  // below the eye hanging its hem over fields came out punched full of blue holes.
+  col = mix(col, sky, vFog);
   // How much of a BODY this pile has, out of how wide it is for its depth.  A cumulus ends on a
   // line you could cut yourself on -- that edge is most of what tells you where a cloud is at ten
   // kilometres, and it stays.  Something six times wider than it is deep is a veil, and a veil drawn
@@ -1014,38 +1020,69 @@ void main() {
   // away from the eye, near its own rim, it dissolves into the sky that is actually behind it.
   float body = 1.0 - smoothstep(2.4, 5.6, vSpread);   // the fed distribution ends at 2.8
   float outline = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 1.6);
-  //  How many metres of pile this ray is crossing at this pixel, which is what decides how much
-  //  cloud it hides -- see chordThrough.
-  float chord = chordThrough(vUnit, vAxes, ray);
-  // How much of a cloud there is HERE, as opposed to how much of one this pile is.
+  //  HOW MUCH CLOUD THIS PIXEL HIDES, AND WHERE THE CLOUD IS.
   //
-  //  What a pixel of a shell hides is the cloud between this point and the far side of the pile --
-  //  the chord -- spent over the 90 m visibility length the model itself quotes for the inside of a
-  //  cumulus, weighted by how much water that pile holds.  Weight alone said a fifth of a cloud was
-  //  a fifth of a skin painted evenly, and a fifth of a skin with a cut edge is a sheet of film --
-  //  which is how every remnant here read, including the one that fills the phone's opening frame,
-  //  and it read that way while the instruments called the same air clear.  With the chord in it a
-  //  thin pile keeps the thickness its ray really crosses: substance in the middle, nothing at the
-  //  rim.  The weight is the model's own opacity, the quantity sky.js ramps into its blindness
-  //  weight, so a shell and the air inside it answer to one number and not to two.
-  float tau = chord * vThin / BLIND_VIS;
-  // Where this ray crosses no medium at all, give the pixel back to what is really behind the
-  // cloud: this pass is opaque and writes depth, so a pixel mixed onto sky colour is a hole
-  // punched in the ground, and a pale disc with an edge you could cut yourself on is exactly the
-  // artefact the rest of this block exists to remove.  The test asks the RAY and nothing else --
-  // not the rag, not which wall of the shell this fragment belongs to -- because the two walls of
-  // one ray must give up the pixel together, or the far wall shows through the near wall's holes
-  // as a bright checkerboard (measured, the first version of this).
-  if (tau < 0.004) discard;
+  //  What a pixel of a shell hides is the medium this ray crosses, spent over the 90 m visibility
+  //  length the model itself quotes for the inside of a cumulus.  Weight alone -- the pile's opacity
+  //  on its own, as this line first had it -- said a fifth of a cloud was a fifth of a skin painted
+  //  evenly, and a fifth of a skin with a cut edge is a sheet of film, which is how every remnant
+  //  here read, including the one that fills the phone's opening frame.  With the chord in it a thin
+  //  pile keeps the thickness its ray really crosses: substance in the middle, nothing at the rim.
+  //
+  //  Then the weight went wrong the other way, and that is the lesson worth keeping.  A pile that
+  //  has lost water does not turn into frosted glass.  Cloud is two-phase -- droplet-laden air and
+  //  clear air, with almost nothing in between, which is the only reason a cumulus has a boundary
+  //  you could cut yourself on -- so multiplying optical depth by water made a young puff crossed
+  //  150 m hand back 43 per cent of the sky behind it (0.83 of a visibility length) out of a cloud
+  //  a pilot would call solid.  Blown plastic, measured on the 40 s frame.
+  //
+  //  What a dying cumulus does instead is evaporate INWARD.  The in-cloud water hardly changes; the
+  //  AREA it covers shrinks, and the margin goes first.  So solidity -- the model's own ramp on the
+  //  pile's water, imported from sky.js so that one medium carries one weight -- is read as an AREAL
+  //  cloud fraction at full in-cloud density: the envelope's area times solidity is cloud, which puts
+  //  the opaque core's RADIUS at sqrt(solidity) of the envelope's.  A fed pile is the whole envelope
+  //  and is provably untouched; a pile at half its water is an opaque core at 0.71 of the radius with
+  //  the sky coming in around it; a pile at the model's floor is no cloud at all, and gets there
+  //  continuously rather than at a threshold invented downstream of the model.  (The other thing that
+  //  used to be wrong here -- WHICH of the two walls gets to answer -- lives with alpha below.)
+  //
+  //  The 1e-4 keeps the ellipsoid solve off an infinite axis: at that radius even the deepest ray
+  //  crosses a tenth of a metre of medium, and the alpha test below throws the fragment away.
+  float solidity = clamp((vThin - BLIND_FLOOR) / BLIND_SPAN, 0.0, 1.0);
+  float chord = chordThrough(vUnit, vAxes, ray);
+  float tau = chord * solidity / BLIND_VIS;
+  // Nothing is thrown away on the strength of the ray alone any more: a fragment whose chord carries
+  // no cloud is a fragment with no alpha, which gives the pixel back to the world instead of cutting
+  // a hole in whatever was drawn before it.
+  // Nothing is thrown away on the strength of the ray alone: a fragment whose chord carries no
+  // cloud is now a fragment with no alpha, which gives the pixel back to the world instead of
+  // cutting a hole in whatever was drawn before it.
   // How much of the cloud on this ray is packed into THIS pixel.  A decaying cumulus does not thin
   // evenly: it leaves pieces and clear air between them, and the field that already walls off its
   // base is the nearest thing this model has to where those pieces are.  The amplitude of the
   // argument is the water's own shortcoming -- (1 - vThin) -- so a fed pile is provably untouched,
   // and the clamp is floor-deep: the rag decides how much cloud a pixel carries, not whether the
-  // pixel is cloud, because punching it clean through opens the holes and the far wall above.
+  // pixel is cloud at all, because a field that can reach nothing turns a dying pile into confetti
+  // with open sky between the pieces, at a scale where no real cloud has any holes in it.
   float piece = clamp(1.0 + (rag - 0.5) * 2.6 * (1.0 - vThin), 0.15, 1.8);
   float fill = 1.0 - exp(-tau * piece);
-  col = mix(sky, col, fill * mix(1.0, 1.0 - 0.92 * outline, 1.0 - body));
+  // How much of this pixel is cloud: what the ray carries, less the outline a veil gives up so its
+  // rim dissolves into whatever is genuinely behind it, less the ragged hem of a thin base.
+  float alpha = fill * mix(1.0, 1.0 - 0.92 * outline, 1.0 - body) * (1.0 - hem * 0.85);
+  // ONE WALL PER PIXEL.  chordThrough answers for the whole envelope, so the wall facing the eye
+  // and the wall behind it are handed the same length -- and the moment this pass blends instead of
+  // letting the depth test pick a winner, summing the two is two optical depths for one piece of
+  // cloud.  It is worse than merely dense: looked up at from below, a pile's far wall is the sunlit
+  // TOP of its dome, so the far pass laid bright colour underneath the shaded base and washed every
+  // underside out to dishwater (measured on the 40 s frame, first version of the blend).  From
+  // INSIDE a pile there is no wall facing the eye at all -- the shell around the cockpit is all
+  // back-facing -- and that far pass is the only thing between the pilot and the fields.  So it is
+  // weighted by how inside this pile the eye actually is: the model's own ramp, over the same 90 m
+  // the frame's whiteness arrives on, and the other thirty piles in the sky stay silent.
+  alpha *= mix(1.0, vInside, uFar);
+  // A pixel cannot carry less than a level of contrast worth blending -- below that the fragment
+  // costs every frame it is under to add nothing a person could notice.
+  if (alpha < 0.004) discard;
   // Once the eye is inside, the inside of the shell is the wrong thing to show: the far wall is
   // nine tens-of-metres away, not one, and the surface between is droplets. This is what stops
   // flying into a cumulus painting the faceted grey room this used to.
@@ -1071,7 +1108,7 @@ void main() {
   // between here and there, which is the eye's own blindness.  Applying it to a fragment that has
   // just been mixed onto that same tint costs nothing, because blindTint is where both are going.
   col = blindMix(col, ray, uSun, uBlind);
-  frag = vec4(col, 1.0);
+  frag = vec4(col, alpha);
 }`;
 
 const VS_MESH = `#version 300 es
@@ -1522,7 +1559,8 @@ export function createRenderer(canvas, heightmap) {
     ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uZenith',
       'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark', 'uBlind']);
   const cloud = program(gl, VS_CLOUD, FS_CLOUD,
-    ['uVP', 'uCam', 'uFogFar', 'uSun', 'uSunTint', 'uShade', 'uZenith', 'uHorizon', 'uBlind']);
+    ['uVP', 'uCam', 'uFogFar', 'uSun', 'uSunTint', 'uShade', 'uZenith', 'uHorizon', 'uBlind',
+      'uFar']);
   const mesh = program(gl, VS_MESH, FS_MESH,
     ['uVP', 'uModel', 'uFadeH', 'uUnlit', 'uSun', 'uTints', 'uFogGround', 'uFog', 'uAlpha',
       'uBlind']);
@@ -1596,8 +1634,17 @@ export function createRenderer(canvas, heightmap) {
         at(a, h0, 0); at(b, h1, 0); at(b, h0, 0);
       }
     }
+    // The floor's fan, wound to match the dome.  Both have to come out counter-clockwise seen from
+    // OUTSIDE the closed surface, or front-face culling drops one of them whole -- and nothing
+    // noticed for the whole life of this mesh because the cloud pass never turned CULL_FACE on, so
+    // the depth test sorted the walls instead and a backwards floor was simply double-sided.  The
+    // dome is (a,h0)(a,h1)(b,h1) with p = (f cos, y, f sin), whose cross product points outward;
+    // centre-rim(i+1)-rim(i) pointed UP out of a surface whose outward normal is down (the vertex
+    // shader forces it: `n = n.y > 0.0 ? -n : n`), so the order here is reversed.  Shading is
+    // unaffected either way -- it comes from the analytic normal, not from the winding -- which is
+    // exactly why the bug hid: the disc shaded correctly and still vanished the moment it was culled.
     for (let i = 0; i < turns; i += 1) {
-      at(0, 0, 1); at((i + 1) / turns, 1, 1); at(i / turns, 1, 1);
+      at(0, 0, 1); at(i / turns, 1, 1); at((i + 1) / turns, 1, 1);
     }
     return new Float32Array(out);
   })();
@@ -1692,14 +1739,14 @@ export function createRenderer(canvas, heightmap) {
   function fillClouds(skyObj, time, eye) {
     order.length = 0;
     for (const c of skyObj.clouds) {
-      // A pile whose water is below the model's own clear-air floor is not drawn, because the model
-      // has already answered the question: Sky.blindness skips every pile under SOLID_FLOOR, so a
-      // pilot standing in this one is told the air is clear.  Drawing it anyway is what put a
-      // phantom on the front page -- the nearest pile in that frame holds 0.07 of its water, and the
-      // chord through it is 1.9 km, so the shell hid three quarters of the sky behind it and cut the
-      // silhouettes on its own smooth envelope, in the one sky the instruments call transparent.
-      // One medium, one answer: the same constant, imported, decides both.
-      if (c.opacity < SOLID_FLOOR) continue;
+      // A cost cut and nothing more: the longest ray this pile could ever cast -- straight through
+      // the middle of its opaque core -- cannot move one level of contrast, so every fragment under
+      // it would be thrown away by the alpha test in FS_CLOUD anyway.  One medium, one law, applied
+      // there; this only declines to ask.  (It used to be the fix, back when this pass wrote depth
+      // and a faint shell was faint in colour and completely opaque in depth, drawing a smooth
+      // ellipse of sky over the fields behind it.)
+      const core = Math.sqrt(solid(c.opacity));
+      if ((2 * core * c.r * BLIND_ENVELOPE) / CLOUD_VIS < 0.004) continue;
       const d = Math.hypot(c.x - eye[0], c.z - eye[2]);
       if (d > CLOUD_RANGE) continue;
       order.push([d, c]);
@@ -1870,9 +1917,46 @@ export function createRenderer(canvas, heightmap) {
       gl.disable(gl.BLEND);
     }
 
-    // --- the cumulus: opaque, depth-writing, one instance each.  No sorting and no blending is
-    // the point of drawing them as solids; a thinning cloud fades into the sky behind it in the
-    // fragment shader instead of relying on a draw order to happen to be right.
+
+    // --- the flock: where the lift is, with nothing asked of the HUD.
+    if (v.flock !== null && v.flock !== undefined) {
+      if (birdData === null) {
+        birdData = new Float32Array(v.flock.vertices * 4);
+        birdBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, birdBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, birdData.byteLength, gl.DYNAMIC_DRAW);
+      }
+      const nv = v.flock.fill(birdData, eye, (h / 2) / tanY, h * BIRD_FLOOR);
+      if (nv > 0) {
+        gl.useProgram(bird.p);
+        gl.uniformMatrix4fv(bird.u.uVP, false, vp);
+        gl.uniform3f(bird.u.uCam, eye[0], eye[1], eye[2]);
+        gl.uniform3f(bird.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
+        // The flock is at a kilometre, not inside a cumulus with the eye, so it pales rather than
+        // vanishing -- and it has to keep some contrast, because the birds are the thing a pilot in
+        // a cloud is flying *toward*.
+        gl.uniform1f(bird.u.uBlind, clamp(blind * Math.exp(-300 / CLOUD_VIS), 0, 1));
+        gl.bindBuffer(gl.ARRAY_BUFFER, birdBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, birdData.subarray(0, nv * 4));
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 16, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 12);
+        gl.drawArrays(gl.TRIANGLES, 0, nv);
+        drawn.birdVerts = nv;
+      } else {
+        drawn.birdVerts = 0;
+      }
+    }
+
+    // --- the cumulus: translucent, sorted, and drawn after everything it can veil.  This used to be
+    // the one solid pass in the scene -- "no sorting and no blending is the point" -- and a solid
+    // shell can only ever express a cloud by deciding, per pixel, that nothing exists behind it.
+    // That is the phantom: a pile with 0.07 of its water and 1.9 km of chord across it hid 71 per
+    // cent of the sky behind it while the instruments called that air clear.  Blending says what is
+    // actually true -- some of this pixel is cloud, some of it is whatever the world put there.
+    // The glider is still drawn after this: it is the one object the player has to keep, and the
+    // instrument already fades it at 40 m by the same 90 m law.
     const n = fillClouds(v.sky, v.time, eye);
     if (n > 0) {
       gl.useProgram(cloud.p);
@@ -1908,43 +1992,51 @@ export function createRenderer(canvas, heightmap) {
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       gl.vertexAttribDivisor(0, 0);
+      // Blended, and -- against the usual advice -- still WRITING depth.
+      //
+      // A transparent pass is told not to write depth so that two transparent things can both be
+      // seen.  This one has no such pair: the chord a ray crosses already accounts for every wall of
+      // this pile behind the first one, so a second wall over the same pixel is the same cloud paid
+      // for twice.  Turning the writes off (as the first version of this blend did) left the pass
+      // with no rule at all for which wall a pixel belongs to, and the rule it fell back on was
+      // submission order -- which for this mesh is ring 0 upward, nothing to do with the eye.  Measured
+      // on the 40 s frame: the shaded belly of the big pile at 320x370 went from L 58 to L 126, and the
+      // alpha probe says the fragment there is at full alpha, so the pixel was not veiled, it was
+      // repainted -- a farther flank ring, submitted later, over the surface the eye actually sees.
+      // With the writes on, the nearest wall wins, and blending still gives the ground back wherever
+      // alpha falls short, because that is what the colour buffer held before this pass.
+      gl.enable(gl.BLEND);
+      //
+      // The outward normal means the wall facing the eye is the front one, so two draws of the same
+      // instances cover the scene in the order the medium wants: culling the front face first paints
+      // the far side of every pile, then culling the back face paints the near side over it.  That
+      // inside-one-shell order, plus the instance order fillClouds already sorts far-to-near, is
+      // what makes the compositing come out the same however the mesh happens to be indexed.
+      //
+      // The far pass is the one an eye OUTSIDE never sees -- the shader weights it by vInside,
+      // because the chord it would carry is the segment the near wall has already spent.  It exists
+      // for the one case with no near wall at all: a cockpit inside a cumulus, where the shell
+      // around the pilot is all back faces.  So the model's own answer -- is the eye in any cloud
+      // at all -- decides whether to submit it, and a frame under open sky costs what it cost before.
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.enable(gl.CULL_FACE);
+      if (blind > 0) {
+        gl.uniform1f(cloud.u.uFar, 1);
+        gl.cullFace(gl.FRONT);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, cloudVerts.length / 3, n);
+        drawn.triangles += n * CLOUD_TRIS;
+      }
+      gl.uniform1f(cloud.u.uFar, 0);
+      gl.cullFace(gl.BACK);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, cloudVerts.length / 3, n);
+      gl.disable(gl.CULL_FACE);
+      gl.disable(gl.BLEND);
       for (const loc of [1, 2, 3]) gl.vertexAttribDivisor(loc, 0);
       drawn.clouds = n;
       drawn.triangles += n * CLOUD_TRIS;
     }
     gl.bindVertexArray(null);
-
-    // --- the flock: where the lift is, with nothing asked of the HUD.
-    if (v.flock !== null && v.flock !== undefined) {
-      if (birdData === null) {
-        birdData = new Float32Array(v.flock.vertices * 4);
-        birdBuf = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, birdBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, birdData.byteLength, gl.DYNAMIC_DRAW);
-      }
-      const nv = v.flock.fill(birdData, eye, (h / 2) / tanY, h * BIRD_FLOOR);
-      if (nv > 0) {
-        gl.useProgram(bird.p);
-        gl.uniformMatrix4fv(bird.u.uVP, false, vp);
-        gl.uniform3f(bird.u.uCam, eye[0], eye[1], eye[2]);
-        gl.uniform3f(bird.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
-        // The flock is at a kilometre, not inside a cumulus with the eye, so it pales rather than
-        // vanishing -- and it has to keep some contrast, because the birds are the thing a pilot in
-        // a cloud is flying *toward*.
-        gl.uniform1f(bird.u.uBlind, clamp(blind * Math.exp(-300 / CLOUD_VIS), 0, 1));
-        gl.bindBuffer(gl.ARRAY_BUFFER, birdBuf);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, birdData.subarray(0, nv * 4));
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 16, 0);
-        gl.enableVertexAttribArray(1);
-        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 12);
-        gl.drawArrays(gl.TRIANGLES, 0, nv);
-        drawn.birdVerts = nv;
-      } else {
-        drawn.birdVerts = 0;
-      }
-    }
 
     // --- the glider
     const g = v.glider;

@@ -66,12 +66,12 @@ const POSES = [
     claim: 'inside a cumulus: no horizon, no ground, and the instruments saying what to do' },
   // Flown OUT of the same pile, and stopped where the model still calls the eye blind. The two
   // directions are not the same sky and this frame is the proof, read off the painted picture.
-  // Measured along one straight line through the day's densest pile -- eleven points in, eleven
-  // out, 2026-12-15, with the shell weighted by the chord each ray crosses -- the line ahead is
-  // still at 5.0 levels at blindness 0.42, falls under the three levels an eye can pick out across
-  // a flat field somewhere near blindness 0.8, and is down to 1.4 in the core. Coming the other
-  // way, at the blindness this pose stops at (0.52-0.62) the same line is already back at 4.8:
-  // faint, above the floor, the horizon a pilot steers on. So "blind" in this game means "what is
+  // Measured along one straight line walking into the day's densest pile -- eleven points,
+  // 2026-12-15, on the blended shell (`.tmp/probe-horizon.mjs`) -- the line ahead is still at 5.0
+  // levels at blindness 0.42, is under the three levels an eye can pick out across a flat field by
+  // blindness 0.82, and is down to 0.6 at 0.89. Coming the other way, at the blindness this pose
+  // stops at (0.52-0.62) the same line is already back at 4.9: faint, above the floor, the horizon
+  // a pilot steers on. So "blind" in this game means "what is
   // ahead has gone", not "the frame is white", and one number measured at the eye still cannot tell
   // the two directions apart. Placed just outside the envelope and walked outward, because
   // blindness is measured at the eye and the chase camera hangs 40 m behind the ship.

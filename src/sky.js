@@ -97,6 +97,21 @@ export const BLIND_ENVELOPE = 1.05;
 export const SOLID_FLOOR = 0.25;
 export const SOLID_SPAN = 0.30;
 
+/**
+ * How much of a pile's water counts as medium, on the ramp `blindness` weights itself with.
+ *
+ * Exported because the renderer asks the same question about the same medium from the other side:
+ * `blindness` multiplies this by the way out of the pile and asks whether the eye can see, and the
+ * shell multiplies it by the chord across the pile and asks what a pixel hides.  One ramp, two
+ * path lengths -- the version where each side kept its own weight is how a pilot came to be shown
+ * a cloud the instruments insisted was clear air.
+ *
+ * @param {number} opacity @returns {number}
+ */
+export function solid(opacity) {
+  return Math.max(0, Math.min(1, (opacity - SOLID_FLOOR) / SOLID_SPAN));
+}
+
 const BUBBLE_RISE = 0.86;   // a packet climbs at a little under its own peak vertical speed
 const ENTRAIN = 0.20;       // metres of radius gained per metre of climb
 const DILUTE = 0.00028;     // per metre of climb: buoyancy spent dragging neighbours along
@@ -658,13 +673,17 @@ export class Sky {
       // On the axis of a flat ellipsoid the gradient vanishes at the centre; there the distance to
       // the nearest surface is the half-depth, which is what the fallback says.
       const depth = grad > 1e-9 ? (1 - q) / grad : b;
-      // Beer-Lambert towards the nearest gap, on the 90 m visibility length: what blinds you is how
-      // much cloud lies between your eye and the edge, and it saturates a few hundred metres in.
-      // `opacity` is the model's own measure of how much water is in the pile -- strength plus
-      // depth -- so it does duty as the extinction weight, and a remnant that has thinning to a
-      // tenth lets a pilot still see out of it.
-      const solid = clamp((c.opacity - SOLID_FLOOR) / SOLID_SPAN, 0, 1);
-      worst = Math.max(worst, solid * (1 - Math.exp(-depth / CLOUD_VIS)));
+      // Beer-Lambert towards the nearest gap: what blinds you is how much cloud lies between your
+      // eye and the edge.  `solid(opacity)` scales the EXTINCTION, not the answer -- visibility
+      // inside the pile is CLOUD_VIS / solid metres -- and that placement is what makes this one law
+      // rather than two, because the shell weights a ray with the same sigma over the chord it
+      // crosses (FS_CLOUD).  Weighting the result instead, which is what this did, put an eye 900 m
+      // inside a pile at half its water 30 per cent blind while every pixel around it was white: the
+      // instrument and the picture describing one medium with two different laws, which is the
+      // phantom again with the arithmetic moved.  A remnant still lets a pilot see out of it, for the
+      // reason they should -- the sigma is small, so it takes a long walk through the pile to blind
+      // them, and near the edge they can see the edge.
+      worst = Math.max(worst, 1 - Math.exp(-depth * solid(c.opacity) / CLOUD_VIS));
     }
     return worst;
   }
