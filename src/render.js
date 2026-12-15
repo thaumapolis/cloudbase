@@ -22,7 +22,7 @@
  * the picture is as crisp on a phone at 3x as on a desktop, which is the whole point: a blurry
  * landscape is the cheapest way to make a real simulation look like a toy.
  */
-import { BLIND_ENVELOPE, CLOUD_VIS } from './sky.js';
+import { BLIND_ENVELOPE, CLOUD_VIS, SOLID_FLOOR, SOLID_SPAN } from './sky.js';
 import { MAP_SIZE, MAP_SAMPLES, FIELD, riverZ } from './terrain.js';
 import { perspective, lookAt, multiply } from './mats.js';
 import { clamp } from './util.js';
@@ -110,6 +110,11 @@ const float BLIND_VIS = ${CLOUD_VIS.toFixed(1)};
 // How far inside the drawn silhouette the blindness envelope sits, taken from sky.js for the
 // same reason.
 const float BLIND_ENVELOPE = ${BLIND_ENVELOPE.toFixed(2)};
+
+//  How much of a pile's water counts as blocking the view: sky.js's own floor and span, so the
+//  alpha of a shell and the blindness of the air inside it are the same answer to one question.
+const float BLIND_FLOOR = ${SOLID_FLOOR.toFixed(2)};
+const float BLIND_SPAN = ${SOLID_SPAN.toFixed(2)};
 
 // How deep an eye sits inside ONE pile, in metres, or negative when it is outside it: the
 // first-order distance to the envelope ellipsoid, (1 - Q) over the magnitude of its gradient,
@@ -619,6 +624,8 @@ out float vSpread;
 out vec3 vLocal;
 out float vKm;
 out float vInside;   // how blind THIS pile makes the eye -- see depthInto and FS_CLOUD
+out vec3 vUnit;    // this point in the pile's own axes: |vUnit| = 1 is the drawn envelope
+out vec3 vAxes;    // the half-axes of that envelope, in metres -- see chordThrough in FS_CLOUD
 
 const float TAU = 6.28318531;
 ${GLSL_NOISE3}
@@ -768,6 +775,13 @@ void main() {
   // The point in this cloud's own metres, in all three directions at the same scale.  The pile is
   // built in units of its own radius and depth, so a noise field taken there would stretch with
   // the aspect ratio; the fragment shader needs turrets that are the same size wherever they are.
+  // The envelope this pile's medium fills, in the same axes sky.js measures blindness with.  The
+  // drawn skin stands at |vUnit| = 1: divide the lobed local position by the axes rather than
+  // asking the lobes again, so a chord read off this shape and a blindness read off sky.js are
+  // lengths of one cloud.
+  vAxes = vec3(max(iBody.w * BLIND_ENVELOPE, 1.0), max(iShape.x * 0.5, 1.0),
+    max(iBody.w * BLIND_ENVELOPE, 1.0));
+  vUnit = vec3(p.x * iBody.w, (p.y - 0.5) * iShape.x, p.z * iBody.w) / vAxes;
   vLocal = vec3(p.x * iBody.w, p.y * iShape.x, p.z * iBody.w) / 90.0 + vec3(s, s * 1.7, s * 0.3);
   vKm = length(vView) / 1000.0;
   // Is the eye standing in THIS pile, and how far?  The fragment shader needs the question asked
@@ -782,7 +796,7 @@ void main() {
   float deep = depthInto(uCam - vec3(iBody.x, iBody.y + iShape.x * 0.5, iBody.z),
                          max(iBody.w * BLIND_ENVELOPE, 1.0), max(iShape.x * 0.5, 1.0));
   vInside = deep <= 0.0 ? 0.0
-    : clamp((vThin - 0.25) / 0.30, 0.0, 1.0) * (1.0 - exp(-deep / BLIND_VIS));
+    : clamp((vThin - BLIND_FLOOR) / BLIND_SPAN, 0.0, 1.0) * (1.0 - exp(-deep / BLIND_VIS));
   // Airmass is not one number per cloud.  The haze that does this fading sits in the lowest
   // kilometre or two of the air, so the base of a cloud twenty kilometres out looks through a good
   // deal more of it than the crown does.  With one value for the whole pile the shaded base kept
@@ -814,6 +828,8 @@ in float vFloor;
 in float vSpread;
 in vec3 vLocal;
 in float vInside;
+in vec3 vUnit;
+in vec3 vAxes;
 uniform vec3 uSun;
 uniform vec3 uSunTint;
 uniform vec3 uShade;
@@ -845,6 +861,26 @@ float n2(vec2 q) {
 // the only honest ruler is the pixel asking about it.
 float octaveVis(float freq, float px) {
   return 1.0 - smoothstep(0.30, 0.62, freq * px);
+}
+
+//  How many metres of cloud this pixel's view ray crosses.
+//
+//  The shell is the BOUNDARY of a volume, so how much cloud a pixel carries is not a property of
+//  the skin at all: it is the chord of the pile's own envelope along this ray.  Solving
+//  |u + t r/a| = 1 for t gives the two crossings, and because ray is a unit WORLD direction, t
+//  is metres even though the axes are not equal -- so this is the same length sky.js asks
+//  depthInto for, measured the other way round.
+//
+//  It is what a thin pile needs and nothing else here supplies.  At the silhouette the chord goes
+//  to zero, so a cloud with little water in it fades out towards its own edge instead of being cut
+//  by the mesh, while a fed one with a kilometre across its middle is opaque there and gives up
+//  only the few metres of chord that its rim really is.
+float chordThrough(vec3 u, vec3 axes, vec3 ray) {
+  vec3 rs = ray / axes;
+  float A = dot(rs, rs);
+  float B = dot(u, rs);
+  float C = dot(u, u) - 1.0;
+  return 2.0 * sqrt(max(B * B - A * C, 0.0)) / max(A, 1e-9);
 }
 
 void main() {
@@ -978,16 +1014,37 @@ void main() {
   // away from the eye, near its own rim, it dissolves into the sky that is actually behind it.
   float body = 1.0 - smoothstep(2.4, 5.6, vSpread);   // the fed distribution ends at 2.8
   float outline = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 1.6);
-  // How much of a cloud there is HERE, as opposed to how much of one this pile is. Multiplying
-  // the opacity straight onto the colour says a thinning cumulus is a uniformly translucent one,
-  // and a fifth of a cloud painted evenly is a sheet of film with a cut edge -- which is how every
-  // remnant in this sky read, including the one that fills the phone's opening frame. A decaying
-  // cumulus does not thin evenly: it leaves whole pieces and clear air between them, and the field
-  // that already walls off its base is the nearest thing this model has to where those pieces are.
-  // So the rag argues with the opacity, at an amplitude that is the OPACITY'S OWN shortcoming --
-  // (1 - vThin) -- which is what makes a fed cloud, whose opacity is one, provably untouched by any
-  // of this, and a fifth of a cloud swing clean between substance and nothing.
-  float fill = clamp(vThin + (rag - 0.5) * 2.6 * (1.0 - vThin), 0.0, 1.0);
+  //  How many metres of pile this ray is crossing at this pixel, which is what decides how much
+  //  cloud it hides -- see chordThrough.
+  float chord = chordThrough(vUnit, vAxes, ray);
+  // How much of a cloud there is HERE, as opposed to how much of one this pile is.
+  //
+  //  What a pixel of a shell hides is the cloud between this point and the far side of the pile --
+  //  the chord -- spent over the 90 m visibility length the model itself quotes for the inside of a
+  //  cumulus, weighted by how much water that pile holds.  Weight alone said a fifth of a cloud was
+  //  a fifth of a skin painted evenly, and a fifth of a skin with a cut edge is a sheet of film --
+  //  which is how every remnant here read, including the one that fills the phone's opening frame,
+  //  and it read that way while the instruments called the same air clear.  With the chord in it a
+  //  thin pile keeps the thickness its ray really crosses: substance in the middle, nothing at the
+  //  rim.  The weight is the model's own opacity, the quantity sky.js ramps into its blindness
+  //  weight, so a shell and the air inside it answer to one number and not to two.
+  float tau = chord * vThin / BLIND_VIS;
+  // Where this ray crosses no medium at all, give the pixel back to what is really behind the
+  // cloud: this pass is opaque and writes depth, so a pixel mixed onto sky colour is a hole
+  // punched in the ground, and a pale disc with an edge you could cut yourself on is exactly the
+  // artefact the rest of this block exists to remove.  The test asks the RAY and nothing else --
+  // not the rag, not which wall of the shell this fragment belongs to -- because the two walls of
+  // one ray must give up the pixel together, or the far wall shows through the near wall's holes
+  // as a bright checkerboard (measured, the first version of this).
+  if (tau < 0.004) discard;
+  // How much of the cloud on this ray is packed into THIS pixel.  A decaying cumulus does not thin
+  // evenly: it leaves pieces and clear air between them, and the field that already walls off its
+  // base is the nearest thing this model has to where those pieces are.  The amplitude of the
+  // argument is the water's own shortcoming -- (1 - vThin) -- so a fed pile is provably untouched,
+  // and the clamp is floor-deep: the rag decides how much cloud a pixel carries, not whether the
+  // pixel is cloud, because punching it clean through opens the holes and the far wall above.
+  float piece = clamp(1.0 + (rag - 0.5) * 2.6 * (1.0 - vThin), 0.15, 1.8);
+  float fill = 1.0 - exp(-tau * piece);
   col = mix(sky, col, fill * mix(1.0, 1.0 - 0.92 * outline, 1.0 - body));
   // Once the eye is inside, the inside of the shell is the wrong thing to show: the far wall is
   // nine tens-of-metres away, not one, and the surface between is droplets. This is what stops

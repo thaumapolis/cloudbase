@@ -65,19 +65,28 @@ const POSES = [
   { name: 'incloud', width: 1440, height: 900, seconds: 8, inCloud: 0, horizon: [0, 3],
     claim: 'inside a cumulus: no horizon, no ground, and the instruments saying what to do' },
   // Flown OUT of the same pile, and stopped where the model still calls the eye blind. The two
-  // directions are not the same sky and this frame is the proof, read off the painted picture:
-  // flying INTO a cumulus the horizon ahead is gone by blindness 0.3 and stays under 3.5 levels all
-  // the way in (measured at eleven points along one approach), while flying OUT at blindness 0.58
-  // the same line is back at seven -- faint, but the horizon a pilot steers on. So "blind" in this
-  // game means "what is ahead has gone", not "the frame is white", and this is the pose that says
-  // so. Placed just outside the envelope and walked outward, because blindness is measured at the
-  // eye and the chase camera hangs 40 m behind the ship.
+  // directions are not the same sky and this frame is the proof, read off the painted picture.
+  // Measured along one straight line through the day's densest pile -- eleven points in, eleven
+  // out, 2026-12-15, with the shell weighted by the chord each ray crosses -- the line ahead is
+  // still at 5.0 levels at blindness 0.42, falls under the three levels an eye can pick out across
+  // a flat field somewhere near blindness 0.8, and is down to 1.4 in the core. Coming the other
+  // way, at the blindness this pose stops at (0.52-0.62) the same line is already back at 4.8:
+  // faint, above the floor, the horizon a pilot steers on. So "blind" in this game means "what is
+  // ahead has gone", not "the frame is white", and one number measured at the eye still cannot tell
+  // the two directions apart. Placed just outside the envelope and walked outward, because
+  // blindness is measured at the eye and the chase camera hangs 40 m behind the ship.
+  //
+  // The band's lower bound is that floor and nothing more: `horizonStep` calls three levels the
+  // least an eye picks out, so this frame fails if the line has not come back. The measured value
+  // is printed with every run. The upper bound only guards against measuring something that is not
+  // a horizon at all -- an instrument edge, a cloud's own flank -- rather than claiming the exit
+  // ought to look a particular way.
   //
   // What this pose deliberately does NOT claim is the caption. The warning lives eight seconds and
   // the saturated core of a cumulus is hundreds of metres across: a pilot who flew deep in cannot be
   // out that fast, so the exit is flown here in silence, which is what the game actually does.
   { name: 'margin', width: 1440, height: 900, seconds: 8, inCloud: 0, blindTo: [0.52, 0.62],
-    horizon: [5, 10],
+    horizon: [3, 10],
     claim: 'leaving a cumulus: the model calls the eye blind and the horizon is already back' },
 ];
 

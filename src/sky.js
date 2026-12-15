@@ -84,6 +84,19 @@ export const CLOUD_VIS = 90;
  */
 export const BLIND_ENVELOPE = 1.05;
 
+/**
+ * The water fraction at which a pile starts blocking the view, and the span over which that
+ * weight runs to one.
+ *
+ * `opacity` is the model's own measure of how much water is in a pile, so it does duty as the
+ * extinction weight, and the floor is what lets a remnant thinned to a tenth still show a pilot
+ * out of it.  The renderer weights the same shell's alpha with these two as well: one medium
+ * should not be asked twice about how much of it there is, and when the two disagreed a
+ * half-water pile painted as solid as a full one.
+ */
+export const SOLID_FLOOR = 0.25;
+export const SOLID_SPAN = 0.30;
+
 const BUBBLE_RISE = 0.86;   // a packet climbs at a little under its own peak vertical speed
 const ENTRAIN = 0.20;       // metres of radius gained per metre of climb
 const DILUTE = 0.00028;     // per metre of climb: buoyancy spent dragging neighbours along
@@ -650,7 +663,7 @@ export class Sky {
       // `opacity` is the model's own measure of how much water is in the pile -- strength plus
       // depth -- so it does duty as the extinction weight, and a remnant that has thinning to a
       // tenth lets a pilot still see out of it.
-      const solid = clamp((c.opacity - 0.25) / 0.30, 0, 1);
+      const solid = clamp((c.opacity - SOLID_FLOOR) / SOLID_SPAN, 0, 1);
       worst = Math.max(worst, solid * (1 - Math.exp(-depth / CLOUD_VIS)));
     }
     return worst;
