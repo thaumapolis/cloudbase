@@ -9,7 +9,7 @@ A cross-country sailplane task over a valley whose weather is simulated rather t
 
 *About that link: it is served by GitHub Pages from this repository — the same deploy that builds the [org front page](https://thaumapolis.github.io/) copies the committed `index.html` verbatim, so the link and the artifact are one file. That deploy runs on every push to the front page plus a best-effort scheduled run, so the copy on the wall can lag this repository, usually by hours and occasionally longer. It needs the network to *load*; once loaded the page asks for nothing else. Opening [`index.html`](index.html) from disk behaves identically and needs no network at all.*
 
-![Eight hundred and sixty metres over the patchwork: a cloud street along the horizon, a cumulus close enough to fly to, and the swifts climbing the column under it -- the flock is the part of this sky that tells you where the air is rising when there is no cloud to tell you](docs/card.png)
+![Eight hundred and seventy-four metres over the patchwork at 94 km/h: two cumuli with the shallow bases stacked under them, the ring of the day's turnpoint painted on the fields below -- that faint ellipse is the mark, not weather -- and under the bar a minute of the variometer, drawn between its own extremes because the minute itself is only a few tenths of a metre per second wide](docs/card.png)
 
 Every picture in this README was painted by the file this repository ships. Five of them are frames the test suite compares against (`tests/golden/`); the card above is `node tools/capture-card.mjs`, which opens the same `index.html` at the 2:1 aspect the front page uses.
 
