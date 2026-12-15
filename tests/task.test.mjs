@@ -11,14 +11,13 @@
  */
 import assert from 'node:assert/strict';
 import { generateHeightmap, FIELD } from '../src/terrain.js';
-import { Sky } from '../src/sky.js';
-import { SUN } from '../src/render.js';
+import { START_HOUR, Sky, sunAt } from '../src/sky.js';
 import { MARK_RADIUS, activeMark, advance, completedDistance, distanceTo, heightNeeded, taskOfDay } from '../src/task.js';
 
 const DAYS_HOPS = [1, 2, 3];
 const DAY_SEED = 20261211;
 const height = generateHeightmap(DAY_SEED);
-const sky = new Sky(DAY_SEED, height, SUN);
+const sky = new Sky(DAY_SEED, height, sunAt(START_HOUR));
 
 const task = taskOfDay(0, sky.sources, height);
 assert.equal(task.marks.length, 3, 'day 1 is out and back');

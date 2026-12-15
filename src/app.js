@@ -15,10 +15,11 @@
  * to teach it is to say, in plain words, what the variometer has just told you.
  */
 import { generateHeightmap, heightAt, FIELD } from './terrain.js';
-import { Sky, LCL, SUBSIDENCE, windAt } from './sky.js';
+import { AFTERNOON_SECONDS, LCL, START_HOUR, SUNSET_HOUR, Sky, SUBSIDENCE, heatAt,
+  sunAt, windAt } from './sky.js';
 import { Flock } from './birds.js';
 import { Glider, cruise, densityRatio, sink } from './glider.js';
-import { createRenderer, SUN } from './render.js';
+import { createRenderer } from './render.js';
 import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
 import { clamp, rng, wrapAngle } from './util.js';
 import { CAM_ROLL, framing, rolledUp } from './cam.js';
@@ -27,6 +28,17 @@ const SIM_DT = 1 / 60;
 const DAY_SEED = 20261211;
 /** The sinking air between the columns, which is what the glide computer charges the leg with. */
 const AIR_SINK = -SUBSIDENCE;
+/** How long before the end the player is told the light is going. */
+const DARK_WARN = 60;
+let darkWarned = false;
+
+/** `14:07`. The afternoon's own face, so the compression is at least legible. */
+/** @param {number} hour @returns {string} */
+function clockTime(hour) {
+  const h = Math.floor(hour);
+  const m = Math.floor((hour - h) * 60);
+  return `${h}:${String(m).padStart(2, '0')}`;
+}
 
 export const world = {
   /** @type {Heightmap|null} The ground: made once in `main`, before the first frame and never again. */
@@ -56,6 +68,8 @@ export const world = {
   captionUntil: 0,
   /** @type {import('./glider.js').Landing|null} How the aircraft came to rest, once it has. */
   landed: null,
+  /** @type {'landed'|'dark'|null} Why the flight that just finished ended. Null while one is in the air. */
+  ended: null,
   /** Whether the model is held still, so a screenshot is a picture of one state. */
   frozen: false,
   stats: { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 },
@@ -127,7 +141,11 @@ function say(text, seconds) {
 export function launch(day) {
   const height = need(world.height, 'ground');
   world.day = day;
-  world.sky = new Sky(DAY_SEED + day * 173, height, SUN);
+  // The afternoon the day is set in begins at twenty-four past two and ends when the ground stops
+  // working. The sky is surveyed for heat sources against the sun's position at that first hour,
+  // and from the first step the ground's strength -- not the designer's -- decides how many of
+  // them are letting go. See the header of sky.js for what the clock is and why it is compressed.
+  world.sky = new Sky(DAY_SEED + day * 173, height, sunAt(START_HOUR));
   // The task is set from the day's own sky: every turnpoint lands on a heat source, and the heat
   // sources are where the insolation put them, so the route is a promise the model can keep.
   world.task = taskOfDay(day, world.sky.sources, height);
@@ -146,8 +164,10 @@ export function launch(day) {
   const heading = Math.atan2(first.z - start.z, first.x - start.x);
   world.glider = new Glider(start.x, start.z, ground + 900, heading, 27, ground);
   world.time = 0;
+  darkWarned = false;
   world.flying = true;
   world.landed = null;
+  world.ended = null;
   world.expectedClimb = 1.6;
   world.recentLift = 0;
   world.stats = { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 };
@@ -299,32 +319,68 @@ function step(dt) {
   }
   lastMarkIndex = world.task.index;
 
-  if (g.landed !== null && world.flying) endFlight();
+  // The afternoon the air is in, not the seconds this aircraft has been out: `launch` runs the
+  // colony for four minutes before the first frame, and steps the sky with them, so the two
+  // clocks are four minutes apart by design. The light goes on the sky's clock, and so does
+  // the panel, which is the only place a player can read it from.
+  if (world.flying && world.sky.time >= AFTERNOON_SECONDS - DARK_WARN) announceDark();
+  if (world.flying && world.sky.time >= AFTERNOON_SECONDS) endFlight('dark');
+  if (g.landed !== null && world.flying) endFlight('landed');
 }
 
+/** Say it once, a minute before, while there is still height to spend getting home. */
 /** @returns {void} */
-function endFlight() {
+function announceDark() {
+  if (darkWarned) return;
+  darkWarned = true;
+  say('The light is going. The thermals have about a minute of afternoon left in them.', 9);
+}
+
+/**
+ * Write the flight up and stop it.
+ *
+ * Two reasons, because they are two different endings and the game should not pretend otherwise:
+ * `landed` is the aircraft coming to rest somewhere, and `dark` is the afternoon running out with
+ * the aircraft still in it. The second one is not a punishment invented for the game -- it is the
+ * reason a cross-country pilot reads the sky for what it will be doing in twenty minutes rather
+ * than what it is doing now.
+ *
+ * @param {'landed'|'dark'} reason
+ * @returns {void}
+ */
+function endFlight(reason) {
   // Reached only from `step`, which has both of these in hand; stated so the summary below can
   // read the landing without asking whether there was a flight to land.
   if (world.glider === null || world.task === null) return;
   const g = world.glider;
-  const landed = g.landed;
-  // Nothing to write up until it has actually come to rest somewhere.
-  if (landed === null) return;
+  const landed = reason === 'dark' ? null : g.landed;
+  // Nothing to write up until it has actually come to rest somewhere.  Coming down in the dark is
+  // not that: the aircraft is still flying when the day is written off, and `landed` stays null,
+  // which is also what sends the next launch back to the same afternoon.
+  if (reason === 'landed' && landed === null) return;
   world.flying = false;
   world.landed = landed;
+  world.ended = reason;
   world.stats.distance = completedDistance(world.task, g.x, g.z);
-  const done = world.task.done;
-  dom.overKicker.textContent = done ? 'Task complete' : (landed.soft ? 'Outlanded' : 'Arrived heavily');
-  dom.overTitle.textContent = done
-    ? 'Home, with height in hand.'
-    : (landed.soft ? 'You put it down in a field.' : 'That was too fast and too steep.');
+  const done = world.task.done && reason === 'landed';
+  // Only the branch that has a landing reads one, so the dark ending needs none invented for it.
+  const soft = landed !== null && landed.soft;
+  dom.overKicker.textContent = reason === 'dark' ? 'The light has gone'
+    : done ? 'Task complete' : (soft ? 'Outlanded' : 'Arrived heavily');
+  dom.overTitle.textContent = reason === 'dark'
+    ? 'The afternoon ended under you.'
+    : done ? 'Home, with height in hand.'
+      : (soft ? 'You put it down in a field.' : 'That was too fast and too steep.');
   /** @param {number} m @returns {string} */
   const km = (m) => `${(m / 1000).toFixed(1)} km`;
   dom.overLine.textContent = done
     ? `${world.task.name} in ${formatTime(world.time)}, at an average of ${(world.stats.distance / 1000 / (world.time / 3600)).toFixed(0)} km/h.`
-    : `You flew ${km(world.stats.distance)} of the ${km(taskLength(world.task))} ${world.task.name}. `
-      + 'The sky was offering more than you could bank; try circling tighter under the tall clouds.';
+    : reason === 'dark'
+      ? `You flew ${km(world.stats.distance)} of the ${km(taskLength(world.task))} ${world.task.name}. `
+        + `The lift died at ${clockTime(SUNSET_HOUR)}: the tall clouds were the ones still being fed, `
+        + 'and they are the first to stop.'
+      : `You flew ${km(world.stats.distance)} of the ${km(taskLength(world.task))} ${world.task.name}. `
+        + 'The sky was offering more than you could bank; try circling tighter under the tall clouds.';
   dom.overScore.innerHTML = '';
   addScore('Task distance', km(world.stats.distance));
   addScore('Best climb', `${world.stats.bestClimb.toFixed(1)} m/s`);
@@ -427,6 +483,14 @@ function hud() {
   // this names the wind and leaves the aiming to the player.
   const wind = world.sky.wind(g.alt);
   dom.windText.textContent = `wind ${wind.speed.toFixed(1)} m/s`;
+  // The afternoon as a thing that runs out. Digits until the last two minutes, and then the thing
+  // the pilot is actually asking: how long have I got. Same salmon the glide computer uses for bad
+  // news, because it is the same kind of news, measured against the same height.
+  const left = AFTERNOON_SECONDS - world.sky.time;
+  dom.light.textContent = left > 120
+    ? clockTime(world.sky.hour)
+    : `light in ${formatTime(Math.max(0, left))}`;
+  dom.light.style.color = left <= 120 ? '#ff9a72' : 'var(--cream)';
   dom.windArrow.style.transform
     = `rotate(${(((Math.atan2(wind.z, wind.x) - g.heading) * 180) / Math.PI).toFixed(1)}deg)`;
   dom.day.textContent = String(world.day + 1);
@@ -632,7 +696,10 @@ function renderFrame() {
     // The day's own clock, not the wall clock: a cumulus's surface boils, and a screenshot has to
     // be a picture of one state rather than of however long the machine took to paint it.
     time: world.time,
-    sun: SUN,
+    // Where the sun actually is at this moment of the afternoon, which is the same number the
+    // convection is being driven by -- so the shadow a cloud casts and the lift under it belong to
+    // one hour rather than to two.
+    sun: sunAt(world.sky.hour),
     sky: world.sky,
     // The sky's own weather, for the one thing the sky shader cannot derive: which way the ice at
     // nine kilometres is being pulled. Same wind the cumulus lean by, a thousand metres higher.
@@ -684,6 +751,7 @@ function main() {
   dom.stf = id('stf');
   dom.windArrow = id('windArrow');
   dom.windText = id('windText');
+  dom.light = id('light');
 
   world.height = generateHeightmap(DAY_SEED);
   try {
@@ -894,7 +962,7 @@ const harness = {
       net: g.climbRate + g.wAir,
       heading: g.heading, n: g.n, clouds: sky.clouds.length, parcels: sky.parcels.length,
       cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
-      taskIndex: task.index, taskDone: task.done, landed: g.landed,
+      taskIndex: task.index, taskDone: task.done, landed: g.landed, ended: world.ended,
       bestClimb: world.stats.bestClimb, distance: completedDistance(task, g.x, g.z),
       wind: sky.wind(g.alt),
     };

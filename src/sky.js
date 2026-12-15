@@ -112,9 +112,111 @@ export function solid(opacity) {
   return Math.max(0, Math.min(1, (opacity - SOLID_FLOOR) / SOLID_SPAN));
 }
 
+/**
+ * The afternoon, as a clock.
+ *
+ * Everything above the paragraph about a source letting go has always assumed a day that runs
+ * somewhere; what it never said is where.  A frozen sun and a steady ground made the sky a
+ * still life: the same seven to twenty columns at the fortieth second as at the ninth minute, so
+ * a pilot who found the lift had nothing left to plan against, and a pilot who did not had an
+ * infinitely patient afternoon.
+ *
+ * A real one ends.  Insolation falls, the ground stops paying for thermals, the sources let go
+ * for the last time, and the clouds that are left are the ones already in the air -- which this
+ * sky already knows how to age, because a remnant is exactly that: detached, drifting, its base
+ * climbing as it thins.  So the only thing the clock has to add is the falling `heat`, and the
+ * dying sky is the mechanism the street queue already builds.
+ *
+ * The compression is the game's, and its size is set by the task rather than by taste.  The air
+ * this model makes carries a glider along the legs at 57 km/h at forecast pace and 82 km/h in the
+ * day's best cores (measured in `tests/task.test.mjs`), and the longest day the setter offers is
+ * 50 km, so an afternoon shorter than forty minutes would end a flown task rather than test it.
+ * Twenty-four hundred seconds covers five and a half hours -- eight minutes of afternoon to the
+ * minute of flight, and the base-evaporation rate below is written against that.
+ *
+ * What is *not* compressed is the ordering, and the ordering is the game: the lift is already
+ * working at the launch, peaks at eleven minutes, halves by twenty-five, and stops feeding thirty
+ * three minutes in, leaving the remnants to age out the last seven.  A task has to be planned
+ * around that, which is what a cross-country day actually is.
+ */
+export const START_HOUR = 14.4;      // 14:24, the launch, with the best of it still to come
+export const SUNSET_HOUR = 18.9;     // 18:54, when the ground stops working
+export const AFTERNOON_SECONDS = 2400;
+
+/** Hour of the day at `time` seconds into the afternoon, clamped so a long flight does not leave the day. */
+/** @param {number} time @returns {number} */
+export function hourAt(time) {
+  return START_HOUR + clamp(time / AFTERNOON_SECONDS, 0, 1) * (SUNSET_HOUR - START_HOUR);
+}
+
+/**
+ * How hard the ground is driving thermals, 0-1.
+ *
+ * Two ramps rather than one, because a thermal afternoon is not symmetric: the lift builds over
+ * hours as the soil gives back what it has been storing, and it goes in under one when the sun
+ * drops below the haze and the surplus stops at once.  The peak sits at a quarter past three,
+ * which is where any pilot who has flown a task expects it, and `heat` is what every source's
+ * own strength is multiplied by -- so this is not a spawn rate, it is the buoyancy.
+ */
+export const PEAK_HOUR = 14.9;
+/** @param {number} hour @returns {number} */
+export function heatAt(hour) {
+  const rise = clamp((hour - 11.4) / (PEAK_HOUR - 11.4), 0, 1);
+  const fall = clamp((SUNSET_HOUR - hour) / (SUNSET_HOUR - PEAK_HOUR), 0, 1);
+  const t = Math.min(rise, fall);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * How wide a stopped cloud may be, relative to how deep it is.  1.6 is aspect 3.2; the test band
+ * for a remnant still visible enough to matter is 4.5, and the median measured over the whole
+ * afternoon with this bound in place is well under 3.
+ */
+const REMNANT_SPREAD = 1.6;
+
+/** Where the sun is at the start of the afternoon, which is when the ground is surveyed for sources. */
+const SUNRISE_HOUR = 5.2;
+const SUN_MAX_ELEV = 0.98;   // radians -- 56 degrees, a high English summer sun
+const AZ_SUNRISE = 1.36;     // radians from north, clockwise: east-north-east
+const AZ_SUNSET = 5.00;      // ... round to west-north-west
+
+/**
+ * Unit vector toward the sun at this hour, in the game's axes: +x east, +y up, -z north.
+ *
+ * The arc is the one a mid-latitude day draws -- rising in the east, due south at two, setting in
+ * the west-north-west -- with elevation as a sine across the daylight hours rather than a
+ * site/declination calculation, because what the game needs is the SHAPE of the afternoon: a sun
+ * high enough at the launch that a cloud's shadow sits under it, raking the fields by five, and
+ * flat enough at the end that every hedgerow casts.
+ *
+ * A shadow is not a cue for the lift, whatever soaring folklore says, and moving the sun makes the
+ * point instead of merely stating it: a shadow is cast away from the sun, which travels two hundred
+ * and fifty degrees across this afternoon, while a column leans with the wind, which does not
+ * change. A dark patch on the ground marks the cloud. The lift is where the column meets the
+ * ground, which is upwind of the cloud -- see the README.
+ */
+/** @param {number} hour @returns {Vec3} */
+export function sunAt(hour) {
+  const day = clamp((hour - SUNRISE_HOUR) / (SUNSET_HOUR - SUNRISE_HOUR), 0, 1);
+  const elev = Math.max(0.0, Math.sin(Math.PI * day)) * SUN_MAX_ELEV;
+  const azim = AZ_SUNRISE + (AZ_SUNSET - AZ_SUNRISE) * day;
+  const horiz = Math.cos(elev);
+  return [Math.sin(azim) * horiz, Math.sin(elev), -Math.cos(azim) * horiz];
+}
+
 const BUBBLE_RISE = 0.86;   // a packet climbs at a little under its own peak vertical speed
 const ENTRAIN = 0.20;       // metres of radius gained per metre of climb
 const DILUTE = 0.00028;     // per metre of climb: buoyancy spent dragging neighbours along
+/** Below this much afternoon a patch of ground stops letting go of packets altogether. */
+const SOURCE_FLOOR = 0.12;
+
+/**
+ * How long a day is run before the player is put in it, in seconds of model time.
+ *
+ * Longer than the longest pulse a patch has (`period` tops out at 880 s), so every patch has been
+ * through a stop and a restart and the population is the afternoon's, not a first frame's.
+ */
+const WARM_UP_SECONDS = 1500;
 /** The convergent air around a column: its size relative to the core, and where it stops. */
 const FRINGE = 0.30;        // peak inflow as a fraction of the core's own vertical speed
 const FRINGE_CUT2 = 12.0;   // (radius / column radius)^2: nothing beyond 3.5 radii is claimed
@@ -228,17 +330,32 @@ class Source {
     /** Top of the connected column. Nothing above it is rising, which is what truncates lift. */
     this.top = y;
     this.active = false;
+    /**
+     * How hard the afternoon is driving this patch, 0-1, written by `Sky.step` every tick.
+     *
+     * It is a field rather than an argument because the answer is wanted in three places that
+     * already take a height -- the core's speed, the reach of the shaft, and whether the patch is
+     * letting go at all -- and an argument added to each would be the same number carried three
+     * times.  One is the honest default: a source built outside a running sky is in full afternoon.
+     */
+    this.heat = 1;
   }
 
   /** @param {number} time @returns {boolean} */
   on(time) {
-    return (time + this.offset) % this.period < this.onFrac * this.period;
+    if (this.heat < SOURCE_FLOOR) return false;
+    // A true modulo, not JavaScript's: `-100 % 700` is -100, which is less than any positive
+    // threshold, so a phase asked about before the clock reached zero came back "talking" every
+    // time. That is only reachable from `mature()`, which runs the morning at a negative time so
+    // `hourAt` holds the light at the launch -- and it put every column in the sky at the inversion.
+    const phase = ((time + this.offset) % this.period + this.period) % this.period;
+    return phase < this.onFrac * this.period;
   }
 
   /** Vertical speed at the core, at a height inside the column. */
   /** @param {number} y @returns {number} */
   wAt(y) {
-    return this.w0 / (1 + DILUTE * Math.max(y - this.y, 0));
+    return this.w0 * this.heat / (1 + DILUTE * Math.max(y - this.y, 0));
   }
 
   /** Radius of the column at a height: entrainment is the whole reason lift is wide and weak. */
@@ -361,6 +478,9 @@ export class Sky {
     /** @type {Cloud[]} One per source that has built something, plus the remnants. */
     this.clouds = [];
     this.time = 0;
+    /** Where the afternoon is, and how hard the ground is driving. Both move while you fly. */
+    this.hour = START_HOUR;
+    this.heat = heatAt(START_HOUR);
     const r = rng(seed);
     // Sources: sample the map on a grid, keep the patches the sun hits hardest.  Only a fifth of
     // them hold a cloud at any moment -- the rest are between pulses -- so this number is the
@@ -400,56 +520,30 @@ export class Sky {
   }
 
   /**
-   * Set the day going mid-afternoon.
+   * Run the morning, rather than draw it.
    *
    * A sky that starts empty has no picture for the first two minutes and no game either, because
-   * everything to aim at is invisible. So every source is put where it would be if the afternoon
-   * had been running for a while -- most holding a column through the cloudbase, some still
-   * building, and a couple already cut off and dying. The ones still building are the blue
-   * thermals: lift with no cloud over it, which is the thing the sky is hardest to read and the
-   * best pilot's best tool.
+   * everything to aim at is invisible. So the day used to be seeded by hand: every source handed a
+   * column through the cloudbase, some left still building -- the blue thermals, lift with no cloud
+   * over it, the best pilot's best tool -- and a couple already cut off and dying. The opening frame
+   * was beautiful, and it was not this model's. A column starts again from the ground every time its
+   * patch lets go again (`step`), so the seeded tops relaxed away while the player watched: measured
+   * from the seed, the sources reaching the condensation level fell from 56 to 10 inside the first
+   * five minutes of a *warming* afternoon. The picture a stranger is certain to see was the one being
+   * taken away from them.
+   *
+   * So the day is stepped for `WARM_UP_SECONDS` before anybody arrives. `hourAt` clamps, so every
+   * one of those steps is at the launch hour -- which is the honest thing for a clock that starts at
+   * the launch -- and the run ends exactly at zero, so the phases the patches were left in are the
+   * phases the player finds. What comes out is the model's own population and nothing else: cloud
+   * over the patches talking through the condensation level, blue columns over the ones that have
+   * not reached it yet, remnants drifting off the ones that stopped. It is thinner than the
+   * hand-seeded sky was, and it is the sky that stays.
    */
   mature() {
-    const r = rng(this.seed + 991);
-    for (const s of this.sources) {
-      const draw = r();
-      s.active = draw < s.onFrac;
-      if (s.active) {
-        // How high this patch can push its column, which is what decides how deep its cloud is.
-        // It used to be measured from the ground the patch stands on (`s.y + 300 + ...`), and since
-        // the median source here stands on 133 m of valley floor that put the ceiling *below* the
-        // condensation level at 1250 m: every cloud over the flat ground was born sixty metres deep
-        // and died that way, which is why the sky read as pebbles.  What makes a cumulus deep is
-        // the temperature excess the sun has put into the patch, and the inversion is the bill; the
-        // height it started from only decides how much of the climb is dry.
-        const ceiling = Math.min(INVERSION - 60, LCL + 150 + 780 * s.q);
-        s.top = draw < 0.62 ? LCL + 60 + r() * Math.max(ceiling - LCL - 60, 120)
-          : LCL - 350 + r() * 300;
-        s.top = Math.max(s.top, s.y + 250);
-      } else {
-        s.top = s.y;
-        // Some of the stopped ones still have their last column aloft: a cloud with nothing
-        // under it, drifting away and evaporating.
-        if (r() < 0.45) {
-          const ghost = new Source(s.x, s.z, s.y, s.q, s.seed, r);
-          ghost.top = LCL + r() * 500;
-          this.parcels.push(new Parcel(ghost));
-        }
-      }
-    }
-    // And the clouds those columns are holding up, each one at the height its own column got to
-    // and as wide as that column -- the same arithmetic the field uses a moment later. A day that
-    // opens with an empty sky has no picture for its first two minutes, and the first two minutes
-    // are the only ones a stranger is certain to see.
-    for (const s of this.sources) {
-      if (!s.active || s.top < LCL) continue;
-      const c = cloudOf(s);
-      const depth = Math.max(s.top - c.base, 60);
-      c.top = s.top;
-      c.r = Math.min(s.radiusAt(s.top), 1.4 * depth);
-      c.opacity = clamp(0.34 + 0.42 * c.strength + 0.3 * clamp(depth / 800, 0, 1), 0, 1);
-      this.clouds.push(c);
-    }
+    const dt = 0.5;   // s of model time per step: a settled sky needs whole pulse cycles, not frames
+    this.time = -WARM_UP_SECONDS;
+    for (let i = 0; i < WARM_UP_SECONDS / dt; i += 1) this.step(dt);
   }
 
   /**
@@ -522,10 +616,18 @@ export class Sky {
         c.top += (Math.max(c.base + 80, c.targetTop) - c.top) * Math.min(1, dt * 0.4);
       }
       // And the floor evaporates.  The rate is the game's, not the paper's -- bases over the Atacama
-      // climb over hours, and this afternoon lasts fifteen minutes -- but the direction is the
+      // climb over hours, and this afternoon lasts forty minutes -- but the direction is the
       // paper's, and the direction is what the frame needs: a remnant has to leave the level it was
       // born on, because that level is where the clouds still being made live.
-      if (!fed) c.base = Math.min(c.base + 0.6 * dt, c.top - 60);
+      //  ...and only until the pile would stop being a cumulus.  The width is held as the floor
+      // climbs (below), so an unbounded climb turns a remnant that was born shallow into a lid: at
+      // the top of a forty-minute afternoon five of them were flatter than 4.5 across to depth, the
+      // worst 325 m across and 61 m deep and still 40% opaque.  The bound is the drawn shape's own:
+      // a living cloud is capped at 1.4 across to depth because it is being pushed from below, and a
+      // stopped one is allowed to be a little flatter, but not to be stratus -- this sky already
+      // draws stratus along the horizon and calls it haze.
+      const stopped = c.top - Math.max(60, c.r / REMNANT_SPREAD);
+      if (!fed && c.base < stopped) c.base = Math.min(c.base + 0.6 * dt, stopped);
       // How wide the pile is.  A cloud is the top of a column, so its width is the column's width
       // at the height the cloud has reached -- `r0 + ENTRAIN x depth`, 370-520 m at the ground and
       // 590-740 m by the condensation level -- which is why a cloud over a working patch is broad
@@ -557,7 +659,10 @@ export class Sky {
   /** @param {number} dt @returns {void} */
   step(dt) {
     this.time += dt;
+    this.hour = hourAt(this.time);
+    this.heat = heatAt(this.hour);
     for (const s of this.sources) {
+      s.heat = this.heat;
       const on = s.on(this.time);
       if (on && !s.active) {
         s.active = true;
@@ -611,18 +716,40 @@ export class Sky {
    * top, and the axis value has to include the surrounding subsidence and the neighbouring
    * columns as well. Asking the source instead is how a hint can promise 2.9 m/s and deliver 1.1.
    */
-  /** @param {number} y @returns {{w: number, x: number, z: number, source: Source|null, cloud: Cloud|null}} */
-  bestCore(y) {
+  /**
+   * @param {number} y
+   * @param {number} holdsFor seconds the patch has to still be letting go for. A patch mid-sentence
+   *   stops without warning, so a core asked for at one instant may not be air anyone can climb two
+   *   minutes later; 0 -- the honest default -- means "now", which is what a variometer under the
+   *   wing says and what the hint readout wants.
+   * @returns {{w: number, x: number, z: number, source: Source|null, cloud: Cloud|null}}
+   */
+  bestCore(y, holdsFor = 0) {
     /** @type {{w: number, x: number, z: number, source: Source|null, cloud: Cloud|null}} */
     let best = { w: 0, x: 0, z: 0, source: null, cloud: null };
     for (const s of this.sources) {
       if (!s.active || y > s.top) continue;
+      // Sampling a quarter-minute apart covers any stop: the shortest off-phase a patch can have is
+      // `(1 - 0.94) x 520` = 31 s, so a break in the middle cannot hide between two samples.
+      if (holdsFor > 0 && !this.talking(s, holdsFor)) continue;
       const a = s.axis(y);
       const w = this.updraft(a.x, y, a.z);
       if (w <= best.w) continue;
       best = { w, x: a.x, z: a.z, source: s, cloud: this.cloudFor(s) };
     }
     return best;
+  }
+
+  /**
+   * Is this patch letting go the whole way from now to `seconds` from now?
+   *
+   * @param {Source} s @param {number} seconds @returns {boolean}
+   */
+  talking(s, seconds) {
+    for (let ahead = 25; ahead <= seconds; ahead += 25) {
+      if (!s.on(this.time + ahead)) return false;
+    }
+    return true;
   }
 
   /** @param {Source} s @returns {Cloud|null} */

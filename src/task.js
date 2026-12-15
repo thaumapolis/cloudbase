@@ -28,18 +28,43 @@ export const MARK_RADIUS = 2000;
  * What each day is prepared to fly: how many turnpoints, and how far apart they may be.
  *
  * The limit is not a taste for distance, it is the sky's. A hop has to be crossable on the height
- * in hand, and the height on offer comes from the columns between here and there, so the reach is
- * set against where the afternoon actually puts usable lift -- a median of 2-3 km between connected
- * columns near the field, and nothing at all beyond the sites the sun found.
+ * in hand, and the height on offer comes from the columns between here and there. Measured on this
+ * air at peak heat (see the note on `taskIsFlyable` in `tests/task.test.mjs`): the median core
+ * reads +2.3 m/s on the variometer and the air along the legs averages +0.13 m/s, so the MacCready
+ * solution in `glider.js#cruise` predicts 57 km/h over the ground at a forecast core of +2.0 m/s
+ * in 2 m/s of headwind, and 82 km/h in the day's best cores. Forty minutes of afternoon
+ * (`sky.js#AFTERNOON_SECONDS`) therefore buys about 22 km at forecast pace and 37 km in strong
+ * air, which is what the three days below are sized against.  Measured on the courses the setter
+ * actually produces: day 1 is 21 km, twenty-two minutes at forecast pace and meant to be brought
+ * home; day 2 is 34 km, thirty-six minutes at forecast pace, so it asks for the pace and no
+ * mistakes; day 3 is 50 km, which no one closes at forecast pace and a good flight closes in the
+ * best cores -- which is why the score is the distance completed rather than a binary on whether
+ * the task closed.  The third day's hops are shorter than the second day's in exchange: a triangle
+ * has four legs to fly and the afternoon does not grow with the turnpoints.
  */
 const DAYS = [
-  { hops: 1, reach: 15000, name: 'Out and back' },
-  { hops: 2, reach: 19000, name: 'Across the valley' },
-  { hops: 3, reach: 21000, name: 'The long triangle' },
+  { hops: 1, reach: 11000, name: 'Out and back' },
+  { hops: 2, reach: 14000, name: 'Across the valley' },
+  { hops: 3, reach: 13000, name: 'The long triangle' },
 ];
 
 /** Successive turnpoints have to be seen from the start in different directions, or the triangle is a spike. */
 const SPREAD = 0.7;   // radians, about 40 degrees
+
+/** A hop shorter than this share of the day's reach is a stroll, not a turnpoint. */
+const MIN_HOP = 0.45;
+
+/**
+ * The shortest way home worth setting.
+ *
+ * This used to be `MIN_HOP` again, on the theory that the finish leg should not be a stroll either.
+ * It is the wrong rule, and it cost every two-turnpoint day in the game: the second turn then has
+ * to sit 8.6-19 km from both the first turn and the field, which on this map -- where the sites are
+ * laid along one ridge foot -- leaves no site that is also more than 40 degrees away in bearing
+ * from the first turn. Measured: 276 candidate second turns, 260 of them thrown out for their
+ * distance from home alone. A goal leg is a finish, not a hop, and the field is allowed to be close.
+ */
+const FINISH = 4000;   // m
 
 /** The compass word a mark is given, with -z as north because that is the way the aircraft's heading 0 points. */
 /** @param {number} x @param {number} z @returns {string} */
@@ -101,7 +126,8 @@ function crossable(a, b, sources) {
 }
 
 /**
- * Set the day's task on the sites the afternoon is working.
+ * Set the day's task: the longest course of its turnpoints that the lift along the way can carry,
+ * and that closes back on the field.
  *
  * `sources` is the day's own list of heat sources, and they are not arbitrary: `Sky` lays them on
  * the best insolation it can find over the terrain, strongest first, at least 1.7 km apart. Put the
@@ -109,9 +135,18 @@ function crossable(a, b, sources) {
  * decided the air gets moving -- which is what a task setter does in the real sport, choosing the
  * town, the ridge end and the reservoir because that is where the lift is known to be.
  *
- * The choice inside the ring is the strongest site in it, so the day is not merely flyable but has a
- * best line; the ring is 45-100% of the day's reach so a hop is never a stroll; and the spread rule
- * is what makes the third day a triangle rather than three marks in a row.
+ * What happened until now was a greedy walk: take the strongest site in the ring, then the strongest
+ * site from there, and so on. It was wrong twice over, and the day found out before the game did.
+ * The insolation of the 88 sites spans 0.82 to 0.88, so "strongest" ranked next to nothing and the
+ * walk took whichever site the survey listed first -- the same failure as a normaliser gain that
+ * saturates its input. And the walk committed to its first turn without asking whether it could get
+ * home from there, so on day 2 it marched 12 km west, then found no site that could both continue
+ * and finish, and quietly shipped a two-leg task under a card that said three. A day is only valid
+ * as a whole, so setting one is a search.
+ *
+ * See `longestCourse`. If the sky offers no course with the day's turnpoints -- which is what a real
+ * setter calls a day that will not support the task -- the day is set one turnpoint shorter, and
+ * shorter again rather than sent out unfinished.
  */
 /**
  * @param {number} day @param {HeatSite[]} sources @param {Heightmap} height @returns {Task}
@@ -122,47 +157,94 @@ export function taskOfDay(day, sources, height) {
   const start = { x: FIELD.x, z: FIELD.z, label: 'Launch', kind: 'start' };
   /** @type {Mark} */
   const home = { x: FIELD.x, z: FIELD.z, label: 'Home', kind: 'goal' };
-  /** @type {Mark[]} */
+  /** @type {HeatSite[]} */
+  let turns = [];
+  for (let hops = d.hops; hops >= 1 && turns.length === 0; hops -= 1) {
+    turns = longestCourse(sources, start, home, hops, d.reach);
+  }
   const marks = [start];
-  /** @type {{x: number, z: number}} */
-  let from = start;
-  for (let h = 0; h < d.hops; h += 1) {
-    const last = h === d.hops - 1;
-    let best = null;
-    let bestScore = -1;
-    for (const s of sources) {
-      const leg = hypot2(s.x - from.x, s.z - from.z);
-      if (leg < d.reach * 0.45 || leg > d.reach) continue;
-      // The day has to end somewhere it can reach: the last turnpoint is chosen with the way home
-      // already paid for, so nobody is sent out on a leg that only works if the sky overdelivers.
-      // The last turnpoint is chosen with the way home already paid for -- and still worth flying:
-      // a task that ends with a three kilometre glide home is a task that ran out of ideas.
-      if (last) {
-        const back = hypot2(home.x - s.x, home.z - s.z);
-        if (back > d.reach || back < d.reach * 0.45) continue;
-      }
-      if (h > 0) {
-        const here = Math.atan2(s.z - start.z, s.x - start.x);
-        let apart = true;
-        for (const m of marks.slice(1)) {
-          const there = Math.atan2(m.z - start.z, m.x - start.x);
-          const gap = Math.abs(((here - there + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
-          if (gap < SPREAD) { apart = false; break; }
-        }
-        if (!apart) continue;
-      }
-      if (!crossable(from, s, sources)) continue;
-      if (s.q > bestScore) { bestScore = s.q; best = s; }
-    }
-    if (best === null) break;
+  for (const t of turns) {
     marks.push({
-      x: best.x, z: best.z, kind: 'turn',
-      label: `The ${compass(best.x, best.z)} ${feature(height, best.x, best.z)}`,
+      x: t.x, z: t.z, kind: 'turn',
+      label: `The ${compass(t.x, t.z)} ${feature(height, t.x, t.z)}`,
     });
-    from = best;
   }
   marks.push(home);
-  return { ...d, day, marks, index: 1, legs: marks.length - 1, done: false };
+  return { ...d, hops: turns.length, day, marks, index: 1, legs: marks.length - 1, done: false };
+}
+
+/**
+ * The longest closed course of `hops` turnpoints, as the sites to fly them, in order.
+ *
+ * Three things make a course a course rather than a wish: every leg has to be `crossable` -- lift
+ * along the way, not merely at both ends -- every hop has to be long enough to be worth stopping
+ * for, and the day has to close, with a finish leg that is also crossable. That last one is new:
+ * the walk used to spend the last turnpoint on its distance from the field and never ask whether
+ * the air between them could carry the glider home.
+ *
+ * The objective is the distance, because the distance is the score: given two courses whose legs
+ * all work, the longer one is the better day. The search is exhaustive at three turns or fewer --
+ * about 88 sites, about 140 distinct leg tests once the memo is warm, about 4 ms at launch -- and
+ * bounded by what a partial course could reach even at full stretch on every leg still to fly.
+ * Ties go to the course found first, and `sources` is in survey order, so the day is the same day
+ * every time the page runs.
+ *
+ * @param {HeatSite[]} sources @param {Mark} start @param {Mark} home
+ * @param {number} hops @param {number} reach
+ * @returns {HeatSite[]} empty when the sky holds no closed course of that many turns
+ */
+function longestCourse(sources, start, home, hops, reach) {
+  /** @type {HeatSite[]} */
+  const turns = [];
+  /** @type {HeatSite[]} */
+  let best = [];
+  let bestTotal = -1;
+  // The leg test is the expensive part, and the moment the search backs up it asks the same question
+  // again. Memoised on the two marks themselves, which are stable objects for the whole call.
+  /** @type {Map<object, Map<object, boolean>>} */
+  const legs = new Map();
+  /** @param {{x: number, z: number}} a @param {{x: number, z: number}} b @returns {boolean} */
+  const legWorks = (a, b) => {
+    let asked = legs.get(a);
+    if (asked === undefined) { asked = new Map(); legs.set(a, asked); }
+    const known = asked.get(b);
+    if (known !== undefined) return known;
+    const ok = crossable(a, b, sources);
+    asked.set(b, ok);
+    return ok;
+  };
+  /** @param {HeatSite} s @returns {boolean} */
+  const apart = (s) => {
+    const here = Math.atan2(s.z - start.z, s.x - start.x);
+    for (const m of turns) {
+      const there = Math.atan2(m.z - start.z, m.x - start.x);
+      const gap = Math.abs(((here - there + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+      if (gap < SPREAD) return false;
+    }
+    return true;
+  };
+  /** @param {{x: number, z: number}} from @param {number} remaining @param {number} flown */
+  const walk = (from, remaining, flown) => {
+    // Even full stretch on every remaining hop and the finish cannot buy back to the leader.
+    if (flown + (remaining + 1) * reach <= bestTotal) return;
+    if (remaining === 0) {
+      const back = hypot2(home.x - from.x, home.z - from.z);
+      if (back < FINISH || back > reach || !legWorks(from, home)) return;
+      if (flown + back > bestTotal) { bestTotal = flown + back; best = [...turns]; }
+      return;
+    }
+    for (const s of sources) {
+      const leg = hypot2(s.x - from.x, s.z - from.z);
+      if (leg < reach * MIN_HOP || leg > reach) continue;
+      if (turns.length > 0 && !apart(s)) continue;
+      if (!legWorks(from, s)) continue;
+      turns.push(s);
+      walk(s, remaining - 1, flown + leg);
+      turns.pop();
+    }
+  };
+  walk(start, hops, 0);
+  return best;
 }
 
 /** @param {Task} task @returns {Mark} */

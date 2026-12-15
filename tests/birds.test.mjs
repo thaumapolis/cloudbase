@@ -16,15 +16,14 @@
  */
 import assert from 'node:assert/strict';
 import { FIELD, generateHeightmap, heightAt } from '../src/terrain.js';
-import { Sky } from '../src/sky.js';
+import { START_HOUR, Sky, sunAt } from '../src/sky.js';
 import { CEILING, Flock, GLIDE_SINK } from '../src/birds.js';
-import { SUN } from '../src/render.js';
 import { rng } from '../src/util.js';
 
 const DAY_SEED = 20261211;
 const height = generateHeightmap(DAY_SEED);
 const day = () => {
-  const sky = new Sky(DAY_SEED, height, SUN);
+  const sky = new Sky(DAY_SEED, height, sunAt(START_HOUR));
   sky.mature();
   // Ten seconds before anything is asked of the sky: `mature()` seeds a day, and the first step is
   // what settles which patches are actually letting go, so a bird dropped on the strongest core
@@ -35,36 +34,50 @@ const day = () => {
 
 const sky = day();
 const flock = new Flock(rng(DAY_SEED + 31), height);
-flock.warm(sky, 420);
-for (let t = 0; t < 300; t += 1) { sky.step(1); flock.step(1, sky); }
-
-// --- 1. The flock is on the lift, and not by luck ---------------------------------------------
-const airborne = flock.birds.filter((b) => !b.grounded);
-assert.ok(airborne.length > flock.birds.length * 0.6,
-  `only ${airborne.length} of ${flock.birds.length} are airborne after twelve minutes of a working sky`);
-const share = (samples, over) => samples.filter((v) => v >= over).length / samples.length;
-const whereTheyAre = airborne.map((b) => sky.updraft(b.x, b.alt, b.z));
-// The control is the question a pilot is actually asking: "is flying toward the birds better than
-// flying toward nothing?" So it is every place a bird could have been -- anywhere in the foraging
-// ground, at a height the flock is using at that moment -- and only chance deciding which. A control
-// drawn inside a kilometre of each bird would answer a softer question and flatter the feature.
 //
-// The threshold is 1 m/s rather than something gentler because that is the height the game trades in:
-// a 35 degree turn costs about that, so air below it is air a sailplane cannot bank in for.
-const chance = [];
-{
-  const probe = rng(99);
-  for (let i = 0; i < 1500; i += 1) {
+// Sampled across the working afternoon rather than at one minute of it.
+//
+// The afternoon now has an end, and every source keeps its own phase, so there are minutes --
+// eight of them especially -- when the whole county holds almost no air over 1 m/s. A flock
+// sampled at such a minute cannot be sitting in lift that is nowhere, and the ratio comes out
+// flat: that is a measurement of the pulse, not of the birds. So the samples are taken every half
+// minute from minute two to minute ten and pooled, and the bar below is held against all of them.
+const probe = rng(99);
+/** The worst minute the flock has, not the average one: a flock that empties is not working. */
+let worstAirborne = 0;
+let birdSamples = 0;
+let birdOnLift = 0;
+let chanceSamples = 0;
+let chanceOnLift = 0;
+for (let stop = 120; stop <= 600; stop += 30) {
+  while (sky.time < stop - 1e-6) { sky.step(1); flock.step(1, sky); }
+  const air = flock.birds.filter((b) => !b.grounded);
+  if (worstAirborne === 0 || air.length < worstAirborne) worstAirborne = air.length;
+  for (const b of air) if (sky.updraft(b.x, b.alt, b.z) >= 1) birdOnLift += 1;
+  birdSamples += air.length;
+  // The control is the question a pilot is actually asking: "is flying toward the birds better than
+  // flying toward nothing?" So it is every place a bird could have been -- anywhere in the foraging
+  // ground, at a height the flock is using at that moment -- and only chance deciding which. A
+  // control drawn inside a kilometre of each bird would answer a softer question and flatter the
+  // feature.
+  //
+  // The threshold is 1 m/s rather than something gentler because that is the height the game trades
+  // in: a 35 degree turn costs about that, so air below it is air a sailplane cannot bank in for.
+  for (let i = 0; i < 150; i += 1) {
     const a = probe() * Math.PI * 2;
     const r = Math.sqrt(probe()) * 7200;
     const x = FIELD.x + Math.cos(a) * r;
     const z = FIELD.z + Math.sin(a) * r;
-    const b = airborne[Math.floor(probe() * airborne.length) % airborne.length];
-    chance.push(sky.updraft(x, Math.max(b.alt, heightAt(height, x, z) + 5), z));
+    const b = air[Math.floor(probe() * air.length) % air.length];
+    chanceSamples += 1;
+    if (sky.updraft(x, Math.max(b.alt, heightAt(height, x, z) + 5), z) >= 1) chanceOnLift += 1;
   }
 }
-const onLift = share(whereTheyAre, 1);
-const byChance = share(chance, 1);
+assert.ok(worstAirborne > flock.birds.length * 0.6,
+  `the worst minute of the working afternoon leaves only ${worstAirborne} of `
+  + `${flock.birds.length} airborne`);
+const onLift = birdOnLift / birdSamples;
+const byChance = chanceSamples === 0 ? 0 : chanceOnLift / chanceSamples;
 assert.ok(onLift > 3 * byChance,
   `the birds sit in air of 1 m/s or better ${(onLift * 100).toFixed(0)}% of the time and a random place `
   + `in the same sky does ${(byChance * 100).toFixed(0)}%: they are not telling a pilot anything`);
@@ -77,8 +90,13 @@ let emptied = 0;
 {
   const settled = day();
   const lone = new Flock(rng(11), height);
-  const core = settled.bestCore(900);
-  assert.ok(core.w > 2, `the best core in a settled day is only ${core.w.toFixed(2)} m/s`);
+  // The strongest column that will still be talking for the whole two minutes, which is the only
+  // fair thing to hand an animal whose place in it is what is being measured. The best core at the
+  // instant used to be the setup, and it stopped letting go 15 s into the run: the bird kept holding
+  // the ground position it had been given, in air that had gone back to sinking, and the assertion
+  // read that as the bird flying a circle. A clock that runs has made the instant meaningless.
+  const core = settled.bestCore(900, 130);
+  assert.ok(core.w > 2, `the best core holding for two minutes in a settled day is only ${core.w.toFixed(2)} m/s`);
   for (const b of lone.birds) b.grounded = true;
   const b = lone.birds[0];
   Object.assign(b, { grounded: false, mode: 'search', x: core.x, z: core.z, alt: 900, bw: core.w });
@@ -149,7 +167,8 @@ let emptied = 0;
     + `${GLIDE_SINK} m/s glide from ${CEILING} m allows: they are being held up by something other than the air`);
 }
 
-console.log(`birds: ${airborne.length} of ${flock.birds.length} airborne, ${(onLift * 100).toFixed(0)}% of them in `
+console.log(`birds: at least ${worstAirborne} of ${flock.birds.length} airborne across the working afternoon's ${birdSamples} `
+  + `samples, ${(onLift * 100).toFixed(0)}% of them in `
   + `air at or over 1 m/s against ${(byChance * 100).toFixed(0)}% for a random place in the same sky; `
   + `one placed in ${sky.bestCore(900).w.toFixed(1)} m/s holds ${(100 * held / blown).toFixed(1)} per cent `
   + `of the distance the wind would have taken it (${held.toFixed(0)} m against ${blown.toFixed(0)} m), `

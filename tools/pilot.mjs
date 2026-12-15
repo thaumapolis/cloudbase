@@ -239,7 +239,7 @@ const limit = Math.round((minutes * 60) / TICK);
 
 let flown = 0;
 let last = null;
-while (flown < limit && (last === null || (!last.done && last.landed === null))) {
+while (flown < limit && (last === null || (!last.done && last.landed === null && last.ended === null))) {
   const chunk = await page.evaluate(([tick, ticksLeft, chunkSize, verbose, diagnose, useSky]) => {
     const lines = [];
     const book_sky = useSky;
@@ -294,9 +294,9 @@ while (flown < limit && (last === null || (!last.done && last.landed === null)))
         lines.push(`    ! best core ${best.w >= 0 ? '+' : ''}${best.w} m/s, ${there.toFixed(1)} km `
           + `away; here ${s.vz >= 0 ? '+' : ''}${s.vz.toFixed(1)}`);
       }
-      if (s.taskDone || s.landed !== null) break;
+      if (s.taskDone || s.landed !== null || s.ended !== null) break;
     }
-    return { lines, done: s.taskDone, landed: s.landed, ticks,
+    return { lines, done: s.taskDone, landed: s.landed, ended: s.ended, ticks,
       t: s.t, distance: s.distance, marks: s.taskIndex, bestClimb: s.bestClimb,
       agl: s.agl, mark: s.mark, markDistance: s.markDistance };
   }, [TICK, limit - flown, CHUNK, verbose, diagnose, flyTheSky]);
@@ -310,6 +310,7 @@ const report = {
   day,
   taskDone: summary.done,
   landed: summary.landed,
+  ended: summary.ended,
   minutesFlown: Number((summary.t / 60).toFixed(1)),
   distanceKm: Number((summary.distance / 1000).toFixed(1)),
   marks: summary.marks,

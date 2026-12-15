@@ -27,23 +27,6 @@ import { MAP_SIZE, MAP_SAMPLES, FIELD, riverZ } from './terrain.js';
 import { perspective, lookAt, multiply } from './mats.js';
 import { clamp } from './util.js';
 
-/**
- * Unit vector toward the sun: south-west, about 34 degrees up.
- *
- * High enough that a cloud's shadow lands a mile or two from the cloud rather than five, so a dark
- * patch still reads as belonging to the cloud above it, and still low enough to rake the fields and
- * give the relief something to say.
- *
- * A shadow is not a cue for the lift, whatever soaring folklore says, and this file should not
- * imply otherwise: a shadow is cast away from the sun while a column is leaning with the wind, and
- * those are two different directions. A dark patch on the ground marks the cloud. The lift is where
- * the column meets the ground, which is upwind of the cloud -- see the README.
- */
-export const SUN = (() => {
-  const v = [-0.66, 0.559, 0.50];
-  const n = Math.hypot(v[0], v[1], v[2]);
-  return [v[0] / n, v[1] / n, v[2] / n];
-})();
 
 /** Sky colours at the three places they matter. The terrain fogs into the second one. */
 const SKY_ZENITH = [0.09, 0.26, 0.47];

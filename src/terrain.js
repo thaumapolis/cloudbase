@@ -144,5 +144,5 @@ export function insolation(h, x, z, sunDir, n) {
   const patch = hash2(Math.floor(x / 400), Math.floor(z / 400));
   // Wooded patches (dark, low) warm slowly; fields and stubble warm fast.
   const cover = patch < 0.22 ? 0.45 : patch < 0.34 ? 0.7 : 1;
-  return clamp(facing * 1.25, 0, 1) * cover;
+  return facing * cover;
 }
