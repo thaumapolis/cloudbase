@@ -59,6 +59,11 @@
   #varioBar { width: 118px; height: 5px; border-radius: 3px; margin-top: 5px;
     background: rgba(244, 239, 228, 0.16); overflow: hidden; }
   #varioFill { height: 100%; width: 50%; background: var(--sink); }
+  /* The variometer's memory: the last minute of readings, newest at the right edge, amber where
+     the window being compared now reads higher than the one before it. The bar above says how
+     much the air is moving; this is the only thing on the panel that says which way it is going,
+     which is what a player steers by a kilometre before there is lift to circle in. */
+  #trend { display: block; width: 118px; height: 21px; margin-top: 5px; border-radius: 3px; }
 
   #caption {
     position: absolute; left: 50%; transform: translateX(-50%);
@@ -96,8 +101,16 @@
   }
 
   /* Cards */
-  #cards { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-    padding: 20px; background: radial-gradient(120% 120% at 50% 10%, rgba(8,12,18,0.35), rgba(8,12,18,0.82)); }
+  /* The cards sit on the bottom edge, wherever the screen is. Two things they have to leave
+     alone: the instruments panel and the leg panel in the top corners, because a translucent
+     card over live gauges ghosts their numbers through the prose that explains them -- which is
+     what the `opening` pose refuses -- and the horizon, because a card that covers it makes the
+     first picture of a soaring game a wall of words with no sky in it. Centred, the instruments
+     card reached 97 px down and the panel grew to 123 px the day the variometer gained its
+     memory. The phone rule below was already this rule, arrived at for the second reason. */
+  #cards { position: fixed; inset: 0; display: flex; align-items: flex-end;
+    justify-content: center; padding: 20px;
+    background: radial-gradient(120% 120% at 50% 10%, rgba(8,12,18,0.35), rgba(8,12,18,0.82)); }
   #cards[hidden] { display: none; }
   /* `[hidden]` alone loses to the rule above: a card that is display:flex is
      still display:flex, which is how all four ended up on screen at once. */
@@ -163,6 +176,7 @@
     .gauge b { font-size: 22px; }
     .gauge span { font-size: 9px; letter-spacing: 0.07em; white-space: nowrap; }
     #varioBar { width: 100%; }
+    #trend { width: 100%; height: 18px; }
     #task { top: calc(max(12px, env(safe-area-inset-top)) + 76px); padding: 7px 11px; }
     #task b { font-size: 16px; }
     #bearing { width: 28px; height: 28px; flex-basis: 28px; }
@@ -200,7 +214,8 @@
      card covered the chase view exactly where the framing puts the ship, so on a wide screen the
      card takes the left of the frame and the glider stays in shot beside the words about it. */
   @media (min-width: 1024px) {
-    #cards { justify-content: flex-start; padding-left: max(48px, 5vw); }
+    #cards { justify-content: flex-start; padding-left: max(48px, 5vw);
+      padding-bottom: max(40px, 6vh); }
   }
   @media (pointer: coarse) {
     [data-row="drag"] { order: -1; }
@@ -255,6 +270,7 @@
       <div class="gauge"><b id="day">1</b><span>day</span></div>
     </div>
     <div id="varioBar"><div id="varioFill"></div></div>
+    <canvas id="trend" aria-label="the last minute of the variometer"></canvas>
   </div>
   <div class="panel" id="task">
     <div class="leg">
@@ -293,7 +309,7 @@
       <dt>ALT</dt><dd>height over the ground. When it reaches zero, so do you.</dd>
       <dt>km/h</dt><dd>the speed the wing feels. 103 covers the most ground for the height it costs; 78 is as slow as it flies.</dd>
       <dt>m/s</dt><dd>the variometer: how the air is moving, <i>not</i> how you are. A steep turn sinks about a metre a second, so +0.6 here can still be height going away.</dd>
-      <dt>amber</dt><dd>a weak reading is news: a column drags air in at its edges, so small and creeping up means lift is ahead and to one side &mdash; bank that way until it stops improving.</dd>
+      <dt>amber</dt><dd>a weak reading is news: a column drags air in through a circle wider than itself, so small and creeping up means lift is that way. The line under the numbers is the last minute of the variometer, close up &mdash; follow it while it climbs.</dd>
       <dt>&#8593;</dt><dd>which way to turn for the turnpoint, and how far off it is.</dd>
       <dt>swifts</dt><dd>the dark marks that hold still while everything else moves: they fly a track over
         the ground, not a circle through the air, and they eat what the air carries up &mdash; so a knot of

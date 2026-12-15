@@ -23,6 +23,7 @@ import { createRenderer } from './render.js';
 import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
 import { clamp, rng, wrapAngle } from './util.js';
 import { CAM_ROLL, framing, rolledUp } from './cam.js';
+import { TREND, Trace, Trend } from './trend.js';
 
 const SIM_DT = 1 / 60;
 const DAY_SEED = 20261211;
@@ -31,6 +32,15 @@ const AIR_SINK = -SUBSIDENCE;
 /** How long before the end the player is told the light is going. */
 const DARK_WARN = 60;
 let darkWarned = false;
+/** The strip under the variometer: a minute of readings, sampled four times a second, drawn
+ * between its own extremes (see `Trace.fit` for why it cannot be drawn to the bar's range).
+ * Four times a second rather than sixty: 118 px of tape cannot show 3,600 samples, and the shape
+ * the cue is made of -- a minute, a tenth of a m/s -- survives the decimation entirely. Both are
+ * drawn at the world canvas's own cap on the device pixel ratio, because a minute of variometer
+ * at one device pixel per sample is exactly the fuzzy line whose shape the whole cue depends on. */
+const TAPE_SECONDS = 60;
+const TAPE_DT = 0.25;
+const TAPE_DSF = 2;
 
 /** `14:07`. The afternoon's own face, so the compression is at least legible. */
 /** @param {number} hour @returns {string} */
@@ -58,6 +68,18 @@ export const world = {
   handsOff: true,
   expectedClimb: 1.6,
   recentLift: 0,
+  // The variometer's direction of travel, and the minute of readings the strip under the numbers
+  // paints. Both belong to one aircraft, so `launch` empties them; neither is ever absent, which
+  // is why they are built here rather than filled in there.
+  trend: new Trend(SIM_DT),
+  trace: new Trace(TAPE_SECONDS, TAPE_DT),
+  /** Seconds of flight since the tape last took a sample; the tape runs at its own rate. */
+  tapeClock: 0,
+  /** How many times the column-edge tactic has been said aloud today, and when last. Two, because
+   * the third is nagging; four minutes, because a player who was looking away needs it again. */
+  edgeTold: 0,
+  /** @type {number|null} */
+  edgeSaid: null,
   caption: '',
   /** How blind the eye is this frame, 0-1. `Sky.blindness` measures it; the HUD reads it back. */
   blind: 0,
@@ -174,6 +196,11 @@ export function launch(day) {
   world.turnTrap = 0;
   world.turnTrapSaid = null;
   world.birdsSaid = false;
+  world.trend.reset();
+  world.trace.reset();
+  world.tapeClock = 0;
+  world.edgeTold = 0;
+  world.edgeSaid = null;
   camInit();
   say('Nine hundred metres and no engine. The ridge is ahead: high ground, and the air coming up off it.', 7);
 }
@@ -289,6 +316,18 @@ function step(dt) {
   }
 
   const w = g.wAir;
+  // Fed every physics step, from the same number the panel prints: the trend is not a second
+  // instrument with its own idea of what the air is doing.
+  world.trend.sample(w, g.bankDeg);
+  world.tapeClock += dt;
+  if (world.tapeClock >= TAPE_DT) {
+    world.trace.push(w);
+    world.tapeClock -= TAPE_DT;
+    // On the model's clock, not the frame's: a pose is a number of simulated seconds and the
+    // span the tape draws between has to be one of its consequences, not of how long the
+    // screenshot round trip took. Same reason `harness.step` moves the camera itself.
+    world.trace.fit(TAPE_DT);
+  }
   world.recentLift = Math.max(world.recentLift * (1 - dt / 25), w);
   if (w > world.stats.bestClimb) {
     world.stats.bestClimb = w;
@@ -315,6 +354,28 @@ function step(dt) {
       world.turnTrapSaid = world.time;
       say(`The air is coming up ${g.wAir.toFixed(1)} and you are still going down. This turn costs `
         + `${sink(g.v, Math.max(g.n, 1)).toFixed(1)} m/s: fly it flatter, or find more than that.`, 8);
+    }
+
+    // The instrument card tells the player to bank the way a weak reading is creeping up, and a
+    // single number cannot show a creep. So the strip under the numbers shows a minute of them,
+    // and the first two times a minute goes up while the reading is still nothing to circle in,
+    // the game says what it is looking at. Nothing is added to make that true: a column drags air
+    // in through a circle several times its core, which is what `tests/sky.test.mjs` measures at a
+    // median 0.8 km, and the window below is the one `tools/pilot.mjs` brings the days home with.
+    // It keeps quiet inside a cloud, where the cloud caption is the one that matters and the
+    // reading is not weak anyway, and quiet for the first 45 seconds, which belong to the release
+    // line and -- if the sky is kind -- the swifts.
+    const trend = world.trend;
+    if (!world.inCloud && world.time > 45 && trend.improving && w < 0.25 && trend.mean < 0.6
+      && world.edgeTold < 2 && (world.edgeSaid === null || world.time - world.edgeSaid > 240)) {
+      world.edgeTold += 1;
+      world.edgeSaid = world.time;
+      const way = trend.side === 0 ? 'ahead of you' : trend.side > 0 ? 'to your right' : 'to your left';
+      const steer = trend.side === 0
+        ? 'Keep going, and follow it until it stops climbing.'
+        : `Bank ${trend.side > 0 ? 'right' : 'left'} and follow it until it stops climbing.`;
+      say(`A column is drawing air in ${way}: the line under the variometer is climbing while the `
+        + `number is still small. ${steer}`, 9);
     }
   }
   lastMarkIndex = world.task.index;
@@ -438,6 +499,93 @@ function instruments() {
   };
 }
 
+/**
+ * Paint the last minute of variometer in the strip under the bar: oldest at the left, newest at
+ * the right, the zero line through the middle, and the window being compared now in the card's
+ * amber while it reads higher than the window before it.
+ *
+ * The amber stretch is drawn over the whole trace rather than instead of it, so the shape that
+ * made the call stays visible next to the call.
+ * @returns {void}
+ */
+function paintTape() {
+  const el = /** @type {HTMLCanvasElement} */ (dom.trend);
+  const cssW = el.clientWidth;
+  const cssH = el.clientHeight;
+  if (cssW === 0 || cssH === 0) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, TAPE_DSF);
+  const w = Math.max(1, Math.round(cssW * dpr));
+  const h = Math.max(1, Math.round(cssH * dpr));
+  if (el.width !== w || el.height !== h) {
+    el.width = w;
+    el.height = h;
+  }
+  const ctx = el.getContext('2d');
+  if (ctx === null) return;
+  const trace = world.trace;
+  const trend = world.trend;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  // The tape's own frame: a hair of the panel's edge colour, so the strip reads as an instrument
+  // and not as a shadow under the bar.
+  ctx.strokeStyle = 'rgba(244, 239, 228, 0.18)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(0.5, 0.5, cssW - 1, cssH - 1);
+  // Zero, drawn where it falls -- and only when the minute's own span contains it. A tape that
+  // kept a zero line in the middle while being scaled to a 0.1 m/s minute would be claiming the
+  // air is rising when the number next to it says -0.1.
+  const per = (cssH - 3) / Math.max(trace.hi - trace.lo, 1e-6);
+  /** @param {number} v @returns {number} */
+  const yOf = (v) => 1.5 + (trace.hi - v) * per;
+  if (trace.lo < 0 && trace.hi > 0) {
+    const y0 = yOf(0);
+    ctx.beginPath();
+    ctx.moveTo(1, y0);
+    ctx.lineTo(cssW - 1, y0);
+    ctx.stroke();
+  }
+  const step = (cssW - 2) / (trace.n - 1);
+  /** @param {number} count @param {string} colour @returns {void} */
+  const line = (count, colour) => {
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < count; i += 1) {
+      const x = cssW - 1 - i * step;
+      if (i === 0) ctx.moveTo(x, yOf(trace.ago(i)));
+      else ctx.lineTo(x, yOf(trace.ago(i)));
+    }
+    ctx.stroke();
+  };
+  if (trace.count > 1) line(trace.count, 'rgba(244, 239, 228, 0.72)');
+  if (!trend.improving) return;
+  // The window being compared, in tape samples rather than physics steps. The estimator runs every
+  // step and the tape every quarter second; the seconds are the thing they share, and asking the
+  // tape for 360 of its 240 samples colours the whole minute and says nothing about this window.
+  line(Math.min(trace.count, Math.round(TREND.window / TAPE_DT)), '#ffb43c');
+  // Which way the aircraft was going while the window rose. The variometer cannot say this and a
+  // player cannot remember it, which is the whole reason the window keeps the bank beside it.
+  const y = yOf(trace.ago(0));
+  ctx.fillStyle = '#ffb43c';
+  ctx.beginPath();
+  if (trend.side === 0) {
+    ctx.moveTo(cssW - 6.5, y + 3);
+    ctx.lineTo(cssW - 3.5, y - 3);
+    ctx.lineTo(cssW - 0.5, y + 3);
+  } else if (trend.side > 0) {
+    ctx.moveTo(cssW - 7.5, y - 3.5);
+    ctx.lineTo(cssW - 1, y);
+    ctx.lineTo(cssW - 7.5, y + 3.5);
+  } else {
+    ctx.moveTo(cssW - 1, y - 3.5);
+    ctx.lineTo(cssW - 7.5, y);
+    ctx.lineTo(cssW - 1, y + 3.5);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
 /** @returns {void} */
 function hud() {
   const g = world.glider;
@@ -455,6 +603,9 @@ function hud() {
   const frac = clamp(0.5 + w / 6, 0, 1);
   dom.varioFill.style.width = `${(frac * 100).toFixed(1)}%`;
   dom.varioFill.style.background = w > 0 ? 'var(--lift)' : 'var(--sink)';
+  // The number stays the colour of its own level -- amber there means climb, and giving one pixel
+  // both meanings would make the strip's amber mean nothing. Whether it is rising is the strip's.
+  paintTape();
 
   dom.markDist.textContent = `${(d / 1000).toFixed(1)} km`;
   // Which way to turn. Everything else in the panel is a number about the leg; this is the only
@@ -742,7 +893,7 @@ function fatal(message) {
 
 /** @returns {void} */
 function main() {
-  for (const n of ['world', 'alt', 'spd', 'vz', 'day', 'varioFill', 'markDist', 'markName', 'need',
+  for (const n of ['world', 'alt', 'spd', 'vz', 'day', 'varioFill', 'trend', 'markDist', 'markName', 'need',
     'caption', 'pad', 'knob', 'bearing', 'cards', 'hint', 'overKicker', 'overTitle', 'overLine',
     'overScore']) {
     dom[n] = id(n);
@@ -960,6 +1111,10 @@ const harness = {
       // What the altimeter is doing, as opposed to the variometer: the air's rise plus the aircraft's
       // sink through it. The number a pilot reads to decide whether a turn is worth holding.
       net: g.climbRate + g.wAir,
+      // The strip's own verdict, so a judged frame can insist it is photographing a rising
+      // reading rather than a line going nowhere.
+      trend: { delta: Number(world.trend.delta.toFixed(3)), improving: world.trend.improving,
+        side: world.trend.side, mean: Number(world.trend.mean.toFixed(3)) },
       heading: g.heading, n: g.n, clouds: sky.clouds.length, parcels: sky.parcels.length,
       cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
       taskIndex: task.index, taskDone: task.done, landed: g.landed, ended: world.ended,

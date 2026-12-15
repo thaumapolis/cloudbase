@@ -94,6 +94,16 @@ const POSES = [
   { name: 'margin', width: 1440, height: 900, seconds: 8, inCloud: 0, blindTo: [0.52, 0.62],
     horizon: [3, 10],
     claim: 'leaving a cumulus: the model calls the eye blind and the horizon is already back' },
+  // The card's hardest sentence, photographed. "Small and creeping up means lift is that way"
+  // is only usable if the panel shows a minute of readings rather than one number, so this pose
+  // flies the day's own air, hands off the controls and on the trim, until three things are true
+  // in the same instant: the window the panel is comparing reads higher than the one before it,
+  // the reading itself is still too weak to be worth circling in, and the game has said the
+  // sentence out loud. Nothing is placed and nothing is staged -- the day is asked for the state
+  // with its own fixed step, so the instant is the same on every machine, and if the app stops
+  // saying it the walk runs out and the pose reports what it was looking for.
+  { name: 'edge', width: 1440, height: 900, seconds: 0, edge: true,
+    claim: 'the strip under the variometer climbing a column edge while the game says so' },
 ];
 
 /**
@@ -105,6 +115,16 @@ const POSES = [
  * down onto the haze line is still a failure.
  */
 const KNOT_BAND = { aim: 0.28, min: 0.12, max: 0.42 };
+
+/**
+ * How long the `edge` pose will fly looking for a column's edge, in seconds of day.
+ *
+ * Ten minutes at the trim speed the polar picks is about 17 km of valley, which is two or three
+ * columns' worth of spacing (`sky.js` puts the sources 1.7 km apart and the working ones further),
+ * and the release height outlasts it at a 0.7 m/s sink. A walk that came up empty would be a
+ * fact about the day worth printing, not a frame to accept.
+ */
+const EDGE_WALK_SECONDS = 600;
 
 for (const pose of POSES) {
   // `seconds` is required, not optional: a pose that does not say how far into the day it is has
@@ -403,6 +423,66 @@ for (const pose of selected) {
     // eight-second caption happens to be, and the claim below is about the horizon, not the words.
     console.log(`  blind ${seen.blind.toFixed(2)} at ${Math.round(seen.agl)} m, pill "${seen.pill}"`
       + ` | ${settledWalk}s flown out`);
+  }
+
+  if (pose.edge === true) {
+    const seen = await page.evaluate(([limit]) => {
+      const cb = window.cloudbase;
+      const pill = document.getElementById('caption');
+      const tape = document.getElementById('trend');
+      const says = () => pill.classList.contains('show')
+        && /line under the variometer/.test(pill.textContent);
+      let flown = 0;
+      let s = cb.state();
+      while (flown < limit && s.landed === null && !(s.trend.improving && s.vz < 0.25 && says())) {
+        s = cb.step(0.5, false);
+        flown += 0.5;
+      }
+      cb.step(0, true);
+      // The strip counted off the canvas the player is looking at, not off the model that decided
+      // it: that a trend is true and that anything on screen says so are two different claims.
+      const img = tape.getContext('2d').getImageData(0, 0, tape.width, tape.height).data;
+      let ink = 0;
+      let amber = 0;
+      for (let i = 0; i < img.length; i += 4) {
+        if (img[i + 3] === 0) continue;
+        ink += 1;
+        if (img[i] > 200 && img[i + 1] > 140 && img[i + 1] < 215 && img[i + 2] < 120) amber += 1;
+      }
+      return { ...cb.state(), flown, ink, amber, tape: [tape.width, tape.height],
+        pill: pill.classList.contains('show') ? pill.textContent.trim() : '' };
+    }, [EDGE_WALK_SECONDS]);
+    // The walk is the only thing between the pose's own zero seconds and this frame, so the day's
+    // clock is the proof of that -- the same arithmetic the cloud pose does after its own walk.
+    if (Math.abs(seen.t - seen.flown) > 1e-5) {
+      errors.push(`the edge pose is ${seen.t.toFixed(3)} s into the day after flying`
+        + ` ${seen.flown.toFixed(1)} s of it, so something else stepped the world`);
+    }
+    if (seen.landed !== null) {
+      errors.push(`the edge pose landed out after ${seen.flown.toFixed(0)} s without ever finding a`
+        + ' weak reading rising, which is the one thing the card promises to find');
+    } else if (seen.flown >= EDGE_WALK_SECONDS) {
+      errors.push(`${EDGE_WALK_SECONDS} s of a working sky and the variometer never read `
+        + `${seen.vz.toFixed(2)} m/s rising by ${seen.trend.delta}; the card's tactic has nothing `
+        + 'to work on, or the day changed under it');
+    } else if (!seen.trend.improving || seen.vz >= 0.25) {
+      errors.push(`the edge frame stopped at ${seen.vz.toFixed(2)} m/s with a window delta of `
+        + `${seen.trend.delta}, which is not the weak-rising state the frame is a picture of`);
+    } else if (!/line under the variometer/.test(seen.pill)) {
+      errors.push(`the instrument says weak and rising and the game says`
+        + ` "${seen.pill || 'nothing'}"`);
+    }
+    if (seen.ink < 40) {
+      errors.push(`the strip under the variometer paints ${seen.ink} px of its ${seen.tape.join('x')}:`
+        + ' it is on the panel and nothing is drawn in it');
+    }
+    if (seen.amber < 10) {
+      errors.push(`the window is rising and ${seen.amber} px of the strip are amber, so the cue`
+        + ' the card teaches is not on the screen');
+    }
+    console.log(`  edge: ${seen.flown.toFixed(1)} s to ${seen.vz.toFixed(2)} m/s rising `
+      + `${seen.trend.delta} against ${seen.trend.mean}, side ${seen.trend.side}; strip `
+      + `${seen.ink} px, ${seen.amber} amber, pill "${seen.pill}"`);
   }
 
   let knotSeen = null;
