@@ -4,12 +4,14 @@
 # different things.
 #
 #   nix develop --command bash tools/check.sh              # build + behaviour
-#   nix develop --command bash tools/check.sh --browser    # ... and the golden frames
+#   nix develop --command bash tools/check.sh --browser    # ... the golden frames and two flown days
 #
 # `--browser` is what CI runs. It is a flag rather than the default because the golden phase
 # needs Playwright and a browser, which the flake's `tests` derivation does not carry; asking
 # for it without them is a failure, not a skip, since the layer that proves the page paints is
-# the one that must never shrug. `nix build` therefore checks the build and the model, which
+# the one that must never shrug. It also flies the two days the README promises will close: for weeks
+# that page asserted a day 1 that had not been flown since the heat went to the clock's, and nothing
+# in this file asked. `nix build` therefore checks the build and the model, which
 # is everything that can be checked without a browser, and says which phases ran.
 #
 # Two promises. The committed `index.html` is what `src/` builds to right now, byte for byte:
@@ -100,4 +102,18 @@ if [ "$browser" -eq 1 ]; then
   fi
   GOLDEN=1 node tools/capture.mjs
   echo "check: ${#goldens[@]} golden frames match"
+
+  # The flight claims. `README.md` says days 1 and 2 close on the panel alone, and those are the
+  # numbers a reader judges the game by, so they are flown here rather than quoted. The whole output
+  # is kept and its last line printed, because a README figure that stops matching the CI log should
+  # be a red run with the measurement next to it, not a paragraph that quietly goes stale -- which is
+  # exactly how this file came to be green over a day 1 nobody could finish.
+  for day in 1 2; do
+    if ! flown=$(node tools/pilot.mjs --day "$day" --minutes 40 2>&1); then
+      echo "check: the pilot no longer closes day $day -- re-measure the flights before repeating the README" >&2
+      printf '%s\n' "$flown" >&2
+      exit 1
+    fi
+    echo "check: day $day closes -- ${flown##*$'\n'}"
+  done
 fi
