@@ -693,12 +693,33 @@ float crown(float u, float s) {
 // and concentrated into one it is a spike.
 float crownLift(float h) { return 1.0 - smoothstep(0.78, 0.99, h); }
 
+// How much the crown stands up and stands down, in the pile's own height.
+//
+// The turrets were only ever told to the WIDTH of the shell, and a width is invisible from the side
+// a pilot flies up to a cloud on: what separates a heap of turrets from one smooth dome is HEIGHT
+// at different azimuths, and the flank carried none of it.  Measured at 1.2 km -- nearer than any
+// card or golden pose asks for -- the biggest pile in the day's sky read as the back of a whale,
+// while the banks on the horizon, where only the silhouette is legible, read better than it did.
+// That inversion is the whole reason a close cumulus looked like a different object from a distant
+// one: the shape that survives approach is the one nothing was telling the eye about.
+//
+// So the field that breaks the flank outward is asked to break the shoulder upward too.  Two
+// windows on it, for two reasons that are not symmetry: it starts above the belly, because a floor
+// that boils is one thing and a floor that mountains is another, and it lets go before the closing
+// ring, because the shell is a surface of revolution shut on the axis and a last ring whose height
+// still varies with turn hangs flat blades off the top of the cloud (see crownLift).
+float crownRelief(vec3 q, float h, float s, float churn) {
+  return 0.14 * smoothstep(0.30, 0.72, h) * (1.0 - smoothstep(0.84, 0.97, h))
+       * lobes(q * 1.6 + vec3(5.0), s, churn);
+}
+
 vec3 pile(float u, float h, float tower, float s, float churn) {
   float ang = TAU * u;
   float f = profile(h, tower);
   vec3 q = vec3(f * cos(ang), h * 1.15, f * sin(ang));
   f = max(f * (1.0 + bumpAt(h) * lobes(q, s, churn)), 0.0);
-  return vec3(f * cos(ang), h * mix(1.0, crown(u, s), crownLift(h)), f * sin(ang));
+  return vec3(f * cos(ang), h * mix(1.0, crown(u, s), crownLift(h))
+    + crownRelief(q, h, s, churn), f * sin(ang));
 }
 
 // How far below the condensation level a point of the base hangs, in the pile's own height units.
@@ -864,6 +885,15 @@ float octaveVis(float freq, float px) {
   return 1.0 - smoothstep(0.30, 0.62, freq * px);
 }
 
+// The surface field asked at one point, carrying the octaves this far away can carry.  The value
+// that breaks the tone and the samples that measure the slope ask for it through this one function:
+// they have to be the SAME field, or the light would break over lobes the skin does not have.
+float skinField(vec3 p, float w2, float w3, float w4) {
+  return 0.5 + ((noise3(p) - 0.5) + (noise3(p * 2.3 + 7.0) - 0.5) * 0.45 * w2
+    + (noise3(p * 5.1 + 13.0) - 0.5) * 0.16 * w3 + (noise3(p * 11.0 + 23.0) - 0.5) * 0.06 * w4)
+    / (1.0 + 0.45 * w2 + 0.16 * w3 + 0.06 * w4);
+}
+
 //  How many metres of cloud this pixel's view ray crosses.
 //
 //  The shell is the BOUNDARY of a volume, so how much cloud a pixel carries is not a property of
@@ -921,22 +951,41 @@ void main() {
   // f times the rate jitters f times as much in that octave's own units, which is what it needs.
   vec3 grx = dFdx(vLocal);
   float px = max(length(grx), 1e-5);   // one pixel, in cells of the base octave
-  vec3 q = vLocal + (vec3(hash21(gl_FragCoord.xy), hash21(gl_FragCoord.xy + 17.3),
-    hash21(gl_FragCoord.xy + 41.7)) - 0.5) * px;
   float w2 = octaveVis(2.3, px);
   float w3 = octaveVis(5.1, px);
   float w4 = octaveVis(11.0, px);
-  float det = 0.5 + ((noise3(q) - 0.5) + (noise3(q * 2.3 + 7.0) - 0.5) * 0.45 * w2
-    + (noise3(q * 5.1 + 13.0) - 0.5) * 0.16 * w3 + (noise3(q * 11.0 + 23.0) - 0.5) * 0.06 * w4)
-    / (1.0 + 0.45 * w2 + 0.16 * w3 + 0.06 * w4);
-  vec3 gry = dFdy(vLocal);
-  // The slope along the two directions this pixel's face spans.  The first runs along the ground
-  // derivative itself; the second is what is left of the other one once that is taken away, since
-  // two pixel edges are not at right angles to each other once they are on a tilted face.
+  // The VALUE is asked at a point jittered by half a pixel.  A procedural field asked on a pixel
+  // grid aliases into terraces that read as steps, and dithering where it is asked turns the
+  // terraces into grain the eye averages away.  One jitter vector serves every octave, because
+  // sampling at f times the rate jitters f times as much in that octave's own units.
+  vec3 q = vLocal + (vec3(hash21(gl_FragCoord.xy), hash21(gl_FragCoord.xy + 17.3),
+    hash21(gl_FragCoord.xy + 41.7)) - 0.5) * px;
+  float det = skinField(q, w2, w3, w4);
+  // Two directions along this pixel's face, for the slope to be resolved along.  The first runs
+  // along the ground derivative itself; the second is what is left of the other one once that is
+  // taken away, since two pixel edges are not at right angles to each other on a tilted face.
   vec3 e1 = normalize(grx - N * dot(grx, N));
   vec3 e2 = cross(N, e1);
-  float slope1 = dFdx(det) / max(length(grx), 1e-5);
-  float slope2 = (dFdy(det) - slope1 * dot(e1, gry)) / max(dot(e2, gry), 1e-5);
+  // The SLOPE, asked across half a cell of the field's own finest surviving octave rather than
+  // across one pixel -- and on the undithered grid, not at the jittered point.
+  //
+  // Dividing dFdx(det) by the pixel size, which is what this did, is a finite difference only
+  // where the field is smooth at that spacing.  It is not: octaveVis admits an octave down to
+  // about a pixel and a half of wavelength, and a difference across one pixel of a wave that long
+  // flips sign every step.  The "slope" was therefore the Nyquist shimmer of the field, one pixel
+  // across, and it showed up wherever a tilted normal moves the light most -- a bright line along
+  // the sunward ridge.  That is the film of white specks a close cumulus used to be covered in.
+  // Detail one pixel wide is not detail: it slides over the cloud as the aircraft moves, and reads
+  // as dirt on the lens.
+  //
+  // eps is half the shortest wavelength still carrying amplitude, so every difference stays well
+  // inside the wave it means to measure.  The forward form costs three samples instead of six and
+  // differs from a central one only in where on the lobe the value is taken, which a cloud does not
+  // have opinions about.
+  float eps = 0.5 / (1.0 + 2.3 * w2 + 5.1 * w3 + 11.0 * w4);
+  float g0 = skinField(vLocal, w2, w3, w4);
+  float slope1 = (skinField(vLocal + e1 * eps, w2, w3, w4) - g0) / eps;
+  float slope2 = (skinField(vLocal + e2 * eps, w2, w3, w4) - g0) / eps;
   // The bump height this tilts by, in units of the 90 m field: about twenty metres proud of its
   // neighbour, and held to about twenty-five degrees so no hollow can throw a face clean out of the
   // sun.  A cloud is lit softly; the day this was 0.45 of the field's height, it
