@@ -706,7 +706,9 @@ for (const pose of selected) {
 await browser.close();
 
 if (failures.length > 0) {
-  console.error(`capture: ${failures.length} of ${POSES.length} poses failed: ${failures.join(', ')}`);
+  console.error(`capture: ${failures.length} of ${wanted.length} poses failed: ${failures.join(', ')}`);
   process.exit(1);
 }
-console.log(`capture: ${POSES.length} poses painted and asserted`);
+// The poses this run covered, not the poses that exist: with --only cruise it used to announce all
+// ten, which is the kind of number a reader stops checking.
+console.log(`capture: ${wanted.length} pose${wanted.length === 1 ? '' : 's'} painted and asserted`);

@@ -650,15 +650,27 @@ function fatal(message) {
   const heading = card.querySelector('h1');
   const paragraphs = card.querySelectorAll('p');
   const button = card.querySelector('button');
-  // Nothing to say it with: the card in `page.html` is supposed to have all of these, and if it
-  // does not, there is no better place left to report it.
-  if (heading === null || paragraphs.length < 2 || button === null) return;
+  // Never silent.  This handler used to bail unless card-0 already held an h1, two paragraphs and
+  // a button -- and card-0 holds ONE paragraph -- so a GLSL compile failure opened the game as
+  // normal, left `window.cloudbase` defined, printed nothing, and every harness call answered
+  // "no renderer yet".  A failure nobody can see is a failure that did not happen, so the message
+  // goes to the console first and into whatever the card can carry after that.
+  console.error(`cloudbase: ${message}`);
+  if (heading === null || paragraphs.length === 0) {
+    // And the title, because a harness that never reads the console still reads that.
+    document.title = `cloudbase: ${message}`;
+    return;
+  }
   heading.textContent = 'This browser cannot draw it';
   paragraphs[0].textContent = message;
-  paragraphs[1].textContent = 'Cloudbase needs WebGL2. Everything else about it -- the '
-    + 'convection, the glide polar, the MacCready solution -- is plain JavaScript and still runs.';
-  button.textContent = 'Cannot launch';
-  button.disabled = true;
+  if (paragraphs.length > 1) {
+    paragraphs[1].textContent = 'Cloudbase needs WebGL2. Everything else about it -- the '
+      + 'convection, the glide polar, the MacCready solution -- is plain JavaScript and still runs.';
+  }
+  if (button !== null) {
+    button.textContent = 'Cannot launch';
+    button.disabled = true;
+  }
 }
 
 /** @returns {void} */
