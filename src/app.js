@@ -25,6 +25,7 @@ import { clamp, rng, wrapAngle } from './util.js';
 import { CAM_ROLL, framing, rolledUp } from './cam.js';
 import { TREND, Trace, Trend } from './trend.js';
 import { Tone, toneHz } from './tone.js';
+import { Trail, trailStrength } from './trail.js';
 
 const SIM_DT = 1 / 60;
 const DAY_SEED = 20261211;
@@ -41,6 +42,9 @@ let darkWarned = false;
  * at one device pixel per sample is exactly the fuzzy line whose shape the whole cue depends on. */
 const TAPE_SECONDS = 60;
 const TAPE_DT = 0.25;
+/** Samples of marked track before the marking is worth a sentence: eight at 22 m is about the point
+ * at which the specks stop looking like one stray thing in the sky and start looking like a record. */
+const TRAIL_SAY_SAMPLES = 8;
 const TAPE_DSF = 2;
 
 /** `14:07`. The afternoon's own face, so the compression is at least legible. */
@@ -75,6 +79,8 @@ export const world = {
   trend: new Trend(SIM_DT),
   /** The audio variometer. Off until the player asks, and the asking has to be a gesture. */
   tone: new Tone(),
+  /** The lift already flown through, kept where it was read and carried off on the wind. */
+  trail: new Trail(),
   trace: new Trace(TAPE_SECONDS, TAPE_DT),
   /** Seconds of flight since the tape last took a sample; the tape runs at its own rate. */
   tapeClock: 0,
@@ -93,6 +99,11 @@ export const world = {
   inCloud: false,
   /** The same, for the swifts: the sentence about them is worth one telling per day. */
   birdsSaid: false,
+  /** And the same for the track marking, which is the one thing on screen a player could easily
+   * mistake for a vapour trail, and is not. */
+  trailSaid: false,
+  /** Whether the look-back view has been explained in words. */
+  lookSaid: false,
   captionUntil: 0,
   /** @type {import('./glider.js').Landing|null} How the aircraft came to rest, once it has. */
   landed: null,
@@ -205,8 +216,10 @@ export function launch(day) {
   world.turnTrap = 0;
   world.turnTrapSaid = null;
   world.birdsSaid = false;
+  world.trailSaid = false;
   world.trend.reset();
   world.trace.reset();
+  world.trail.reset();
   world.tapeClock = 0;
   // The player's choice outlives the day; the smoothed reading the tone sings does not.
   world.tone.reset();
@@ -223,14 +236,28 @@ export function launch(day) {
 // bank.
 const cam = {
   x: 0, y: 0, z: 0, cx: 0, cy: 0, cz: 0, psi: 0, roll: 0, ready: false, aspect: 16 / 9,
+  /** Where the player has asked for the eye: 0 behind the ship, 1 ahead of it. */
+  asternWant: 0,
+  /** How far the eye has actually swung, 0 to 1. Blended rather than switched because the way round
+   * is the interesting part, and a cut would throw the horizon away with it. */
+  astern: 0,
 };
 
-/** The eye's berth for the current smoothed heading, to the left so the sun lights the flank. */
+/**
+ * The eye's berth for the current smoothed heading, to the left so the sun lights the flank.
+ *
+ * `astern` turns the berth through half a circle about the ship, and that is the whole of the
+ * look-back view: the framing math is untouched, because an eye ahead of a ship looking back at it is
+ * the same rig flown the other way. What changes is what the frame contains -- the ship on the near
+ * side of the picture and the air it has already flown running away into the depth of it. The control
+ * exists because of a measurement: the memory is astern and a chase camera looks forward, so without
+ * a way round, 160 samples of remembered lift painted 18 pixels of a 1440 x 900 frame.
+ */
 /** @param {import('./glider.js').Glider} g @returns {number[]} */
 function camAnchor(g) {
   const rig = framing(cam.aspect);
-  const cos = Math.cos(cam.psi);
-  const sin = Math.sin(cam.psi);
+  const cos = Math.cos(cam.psi + cam.astern * Math.PI);
+  const sin = Math.sin(cam.psi + cam.astern * Math.PI);
   return [g.x - cos * rig.back + sin * rig.side, g.alt + rig.rise,
     g.z - sin * rig.back - cos * rig.side];
 }
@@ -257,6 +284,10 @@ function camStep(dt) {
   // then photographs a needle bisecting the frame, which is how the last screenshot review read.
   // At 42 m the whole planform is in shot and still close enough to see the bank in the wings.
   cam.psi += wrapAngle(g.heading - cam.psi) * (1 - Math.exp(-2.6 * dt));
+  // About a second to come about: slow enough to read as the camera moving, quick enough not to feel
+  // like a page turn. It rides the rig's own clock, so a pose arrives at the same view however long
+  // the screenshot round trip takes.
+  cam.astern += (cam.asternWant - cam.astern) * (1 - Math.exp(-3.2 * dt));
   const a = camAnchor(g);
   const k = 1 - Math.exp(-6.0 * dt);
   cam.x += (a[0] - cam.x) * k;
@@ -278,9 +309,13 @@ function camView() {
   // is the framing's one free parameter: `cam.js` spends it on putting the ship at a fixed
   // fraction across the picture, which is why the ship neither slides off a portrait screen nor
   // crowds the middle of a wide one.
-  const cx = g.x + Math.cos(g.heading) * rig.ahead;
+  // Aimed along the line the ship is flying, which when the eye has come about is *behind* it: the
+  // ship keeps the same place in the picture either way, and the sky it has already crossed takes up
+  // the rest of the frame.
+  const yaw = g.heading + cam.astern * Math.PI;
+  const cx = g.x + Math.cos(yaw) * rig.ahead;
   const cy = g.alt + rig.aimRise;
-  const cz = g.z + Math.sin(g.heading) * rig.ahead;
+  const cz = g.z + Math.sin(yaw) * rig.ahead;
   cam.cx = cx; cam.cy = cy; cam.cz = cz;
   const dx = cx - cam.x;
   const dy = cy - cam.y;
@@ -321,7 +356,7 @@ function step(dt) {
       // depth of a column and the mark you can see is rarely the lift you are in.
       const dy = Math.abs(knot.up) < 150 ? null : Math.round(knot.up / 50) * 50;
       say(`Swifts. They eat what the air carries up, so a knot of them is rising air you cannot see`
-        + ` -- ${Math.round(knot.d / 100) / 10} km that way${dy === null ? '' : `, ${Math.abs(dy)} m `
+        + ` — ${Math.round(knot.d / 100) / 10} km that way${dy === null ? '' : `, ${Math.abs(dy)} m `
           + `${dy > 0 ? 'above' : 'below'} you`}. Fly into it.`, 7);
     }
   }
@@ -330,6 +365,21 @@ function step(dt) {
   // Fed every physics step, from the same number the panel prints: the trend is not a second
   // instrument with its own idea of what the air is doing.
   world.trend.sample(w, g.bankDeg);
+  // ...and the same reading again, this time keyed to where it was read. The marking is the fourth
+  // face of one number -- bar, tape, tone, sky -- and not a fifth instrument with its own opinion.
+  world.trail.sample(g, w, world.time);
+  world.trail.prune(world.time);
+  // The marking is the same reading the panel prints, so the two things it needs in words are what
+  // it is not (nothing is coming out of the aircraft) and what it does that a stain on the sky would
+  // not (it rides the wind, because the air it marks does). Said once an afternoon, and only once
+  // there is enough of it on screen to look like a record rather than a smudge. The minutes the
+  // marking keeps are the model's own memory, not a copy of it.
+  if (!world.trailSaid && world.trail.n >= TRAIL_SAY_SAMPLES) {
+    world.trailSaid = true;
+    say(`The amber specks are variometer readings written in the sky: the air was rising where they `
+      + `are, hardest where they are biggest. ${coarse ? 'Tap LOOK BACK' : 'Press B'} to look at them.`,
+      8);
+  }
   world.tapeClock += dt;
   if (world.tapeClock >= TAPE_DT) {
     world.trace.push(w);
@@ -533,6 +583,24 @@ function toggleTone() {
   dom.tone.setAttribute('aria-pressed', String(world.tone.enabled));
 }
 
+/**
+ * Turn the camera to look at the air behind the ship, or back the way it was going.
+ *
+ * The key and the button both come through here for the reason `T` does: they cannot then disagree
+ * about what the button says.
+ *
+ * @param {boolean} on @returns {void}
+ */
+function setLook(on) {
+  cam.asternWant = on ? 1 : 0;
+  dom.look.setAttribute('aria-pressed', String(on));
+  if (on && !world.lookSaid) {
+    world.lookSaid = true;
+    say(`The air you flew through, drifting with the wind. The lift was on the ground under the`
+      + ` biggest of them: this only says where that air has got to.`, 8);
+  }
+}
+
 /** The button's own words, including the honest answer when the browser has no audio to give. */
 /** @returns {string} */
 function toneLabel() {
@@ -652,6 +720,8 @@ function hud() {
   world.tone.set(w, world.time, world.flying ? 1 : 0);
   const label = toneLabel();
   if (dom.tone.textContent !== label) dom.tone.textContent = label;
+  const lookLabel = cam.asternWant === 1 ? 'look ahead' : 'look back';
+  if (dom.look.textContent !== lookLabel) dom.look.textContent = lookLabel;
   dom.markDist.textContent = `${(d / 1000).toFixed(1)} km`;
   // Which way to turn. Everything else in the panel is a number about the leg; this is the only
   // thing that says where the leg is, and without it the turnpoint is a rumour.
@@ -901,6 +971,7 @@ function renderFrame() {
     // nine kilometres is being pulled. Same wind the cumulus lean by, a thousand metres higher.
     wind: windAt(LCL + 1000),
     flock: world.flock,
+    trail: world.trail,
     glider: { x: g.x, y: g.alt, z: g.z, heading: g.heading, gamma: g.gamma, bank: g.bank },
     markers,
     blind,
@@ -938,7 +1009,7 @@ function fatal(message) {
 
 /** @returns {void} */
 function main() {
-  for (const n of ['world', 'alt', 'spd', 'vz', 'day', 'varioFill', 'trend', 'tone',
+  for (const n of ['world', 'alt', 'spd', 'vz', 'day', 'varioFill', 'trend', 'tone', 'look',
     'markDist', 'markName', 'need',
     'caption', 'pad', 'knob', 'bearing', 'cards', 'hint', 'overKicker', 'overTitle', 'overLine',
     'overScore']) {
@@ -975,10 +1046,16 @@ function main() {
       toggleTone();
       return;
     }
+    if (e.code === 'KeyB' && !e.repeat) {
+      e.preventDefault();
+      setLook(cam.asternWant === 0);
+      return;
+    }
     keys.add(e.code);
   });
   document.addEventListener('keyup', (e) => keys.delete(e.code));
   dom.tone.addEventListener('click', toggleTone);
+  dom.look.addEventListener('click', () => setLook(cam.asternWant === 0));
   dom.world.addEventListener('pointerdown', pointerStart);
   window.addEventListener('pointermove', pointerMove);
   window.addEventListener('pointerup', pointerEnd);
@@ -1055,6 +1132,17 @@ const harness = {
     camStep(seconds);
     renderFrame();
     hud();
+  },
+  /**
+   * Ask for the look-back view, through the same switch the button works.
+   *
+   * The rig takes about a second to come about, so a pose calls this and then `settle`s. `state`
+   * reports where the eye got to, so a check can tell a frame that is looking back from one that is
+   * still turning.
+   * @param {boolean} on @returns {void}
+   */
+  look(on) {
+    setLook(on);
   },
   /** @param {number} aileron @param {number} elevator @returns {void} */
   setStick(aileron, elevator) {
@@ -1142,6 +1230,17 @@ const harness = {
     return heightAt(need(world.height, 'ground'), x, z);
   },
   /**
+   * What a reading of the air is worth to the marking drawn in the sky, 0 to 1.
+   *
+   * Exposed for the same reason `toneHz` is: `tools/capture.mjs` counts the samples that should be
+   * painted and compares them with the vertices the renderer says it wrote, and a second copy of the
+   * law in the check would agree with the code by luck. It cannot be reached from the
+   * page by stringifying either -- `trailStrength` closes over `smoothstep`, and a stringified
+   * function carries neither.
+   * @param {number} w @returns {number}
+   */
+  trailStrength,
+  /**
    * The pitch a given reading of the air should be singing.
    *
    * Exposed so a check can compare the oscillator against the mapping rather than against a copy
@@ -1177,6 +1276,13 @@ const harness = {
       net: g.climbRate + g.wAir,
       // The strip's own verdict, so a judged frame can insist it is photographing a rising
       // reading rather than a line going nowhere.
+      // The marking as the sky sees it: how much track is remembered, and how much of it is lift
+      // worth painting. `verts` is what the renderer said it drew last frame, so a marking that is
+      // full in the model and invisible on screen cannot pass.
+      trail: {
+        samples: world.trail.n, held: Number(world.trail.held.toFixed(1)),
+        lift: world.trail.buf.filter((_v, i) => i % 5 === 3 && _v > 0).length,
+      },
       trend: { delta: Number(world.trend.delta.toFixed(3)), improving: world.trend.improving,
         side: world.trend.side, mean: Number(world.trend.mean.toFixed(3)) },
       // What the audio variometer is doing, read off the oscillator rather than off the intention,
@@ -1187,6 +1293,11 @@ const harness = {
           : Math.round(world.tone.nodes.osc.frequency.value * 10) / 10,
         w: Number(world.tone.w.toFixed(3)),
       },
+      // The camera, as an answer to one question: is the eye ahead of the ship or behind it? A
+      // look-back frame has to be provably looking back, and `astern` alone would pass on a rig that
+      // was told to come about and did not.
+      cam: { ahead: Number(((cam.x - g.x) * Math.cos(g.heading)
+        + (cam.z - g.z) * Math.sin(g.heading)).toFixed(1)), astern: Number(cam.astern.toFixed(3)) },
       heading: g.heading, n: g.n, clouds: sky.clouds.length, parcels: sky.parcels.length,
       cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
       taskIndex: task.index, taskDone: task.done, landed: g.landed, ended: world.ended,

@@ -26,6 +26,7 @@ import { BLIND_ENVELOPE, CLOUD_VIS, SOLID_FLOOR, SOLID_SPAN, solid } from './sky
 import { MAP_SIZE, MAP_SAMPLES, FIELD, riverZ } from './terrain.js';
 import { perspective, lookAt, multiply } from './mats.js';
 import { clamp } from './util.js';
+import { TRAIL_FLOATS, TRAIL_VERTS, trailPx } from './trail.js';
 
 
 /** Sky colours at the three places they matter. The terrain fogs into the second one. */
@@ -1252,6 +1253,47 @@ void main() {
   frag = vec4(mix(col, vec3(0.86, 0.88, 0.92), clamp(uBlind, 0.0, 1.0)), 1.0);
 }`;
 
+const VS_TRAIL = `#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 aTint;
+layout(location = 2) in vec2 aCorner;
+uniform mat4 uVP;
+uniform vec3 uCam;
+out vec4 vTint;
+out vec2 vCorner;
+out float vFog;
+void main() {
+  vTint = aTint;
+  // The same range law the flock and the glider use, so a two-kilometre marking pales exactly as
+  // much as a two-kilometre bird does and the marking never becomes the thing that shows haze.
+  vFog = clamp(1.0 - exp(-pow(distance(aPos, uCam) / 9500.0, 1.7)), 0.0, 1.0);
+  // The quad is already built facing the eye, at a size solved into metres at its own range, so the
+  // vertex shader needs no billboard math and the corner only has to survive to the fragment stage.
+  vCorner = aCorner;
+  gl_Position = uVP * vec4(aPos, 1.0);
+}`;
+
+const FS_TRAIL = `#version 300 es
+precision highp float;
+in vec4 vTint;
+in vec2 vCorner;
+in float vFog;
+uniform vec3 uFogGround;
+uniform float uBlind;
+out vec4 frag;
+void main() {
+  // A marking on the sky rather than an object in it: the colour is the reading, so nothing may be
+  // done to the hue -- no sun, no shading. What distance and cloud are allowed to do is take its
+  // contrast away, in the same order as everything else in the frame.
+  // The square is sanded to a disc on the corner the vertex carried: a square of amber is the shape a
+  // hash makes, and this mark has to read as air rather than as a pixel of the user interface.
+  float disc = smoothstep(1.0, 0.35, length(vCorner));
+  if (disc <= 0.0) discard;
+  vec3 col = mix(vTint.rgb, uFogGround, vFog);
+  float a = vTint.a * (1.0 - 0.85 * vFog) * disc;
+  frag = vec4(mix(col, vec3(0.86, 0.88, 0.92), clamp(uBlind, 0.0, 1.0)), a);
+}`;
+
 /**
  * @param {WebGL2RenderingContext} gl @param {number} type @param {string} src
  * @returns {WebGLShader}
@@ -1567,6 +1609,7 @@ function ringIndices(hole) {
  * @typedef {{cam: {eye: Vec3, center: Vec3, up: Vec3, fovy: number},
  *   time: number, sun: Vec3, sky: import('./sky.js').Sky,
  *   wind: {x: number, z: number}, flock: import('./birds.js').Flock,
+ *   trail: import('./trail.js').Trail,
  *   glider: {x: number, y: number, z: number, heading: number, gamma: number, bank: number},
  *   markers?: Array<{x: number, y: number, z: number}>, blind: number}} Frame
  */
@@ -1721,6 +1764,7 @@ export function createRenderer(canvas, heightmap) {
   // up stays a line, which is all a turnpoint marker has ever needed to be.
   const marker = makeMeshMesh(markerMesh(45, 520));
   const bird = program(gl, VS_BIRD, FS_BIRD, ['uVP', 'uCam', 'uFogGround', 'uBlind']);
+  const motes = program(gl, VS_TRAIL, FS_TRAIL, ['uVP', 'uCam', 'uFogGround', 'uBlind']);
   // Six triangles and four floats a vertex, and the buffer is sized from the flock it is told to
   // draw the first time round, so the count lives in one place (`Flock`) instead of two. There is
   // one flock per launch, which is why this is allocated once rather than grown.
@@ -1728,13 +1772,23 @@ export function createRenderer(canvas, heightmap) {
   let birdBuf = null;
   /** @type {Float32Array|null} */
   let birdData = null;
+  // The marking needs no second sizing rule: `TRAIL_VERTS` is the most the trail can ever ask for.
+  /** @type {WebGLBuffer|null} */
+  let trailBuf = null;
+  /** Its own vertex array, so the marking's third attribute does not leak into the next pass. */
+  /** @type {WebGLVertexArrayObject|null} */
+  let trailVao = null;
+  /** The device-pixel ratio the last `resize` settled on; 1 until there has been one. */
+  let ratio = 1;
+  /** @type {Float32Array|null} */
+  let trailData = null;
 
   const vp = new Float32Array(16);
   const view = new Float32Array(16);
   const proj = new Float32Array(16);
   const model = new Float32Array(16);
 
-  let drawn = { clouds: 0, triangles: 0, birdVerts: 0 };
+  let drawn = { clouds: 0, triangles: 0, birdVerts: 0, trailVerts: 0 };
 
   /**
    * @param {number} cssW @param {number} cssH the element's box in CSS pixels
@@ -1743,6 +1797,9 @@ export function createRenderer(canvas, heightmap) {
    */
   function resize(cssW, cssH, dprCap) {
     const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+    // Kept for the passes that think in CSS pixels -- the track marking is one -- because the cap
+    // means the ratio is not simply `window.devicePixelRatio` on any display worth the name.
+    ratio = dpr;
     const w = Math.max(1, Math.round(cssW * dpr));
     const h = Math.max(1, Math.round(cssH * dpr));
     if (canvas.width !== w || canvas.height !== h) {
@@ -1978,6 +2035,55 @@ export function createRenderer(canvas, heightmap) {
         drawn.birdVerts = nv;
       } else {
         drawn.birdVerts = 0;
+      }
+    }
+
+    // --- the air already flown: the variometer's memory, painted where that air has got to.
+    // It goes here, after the ground and the flock and before the clouds, because it is a marking
+    // on the world rather than in the HUD: a cloud must be able to hide it, and the ground must
+    // hide the part of it that has sunk below the fields.
+    if (v.trail !== null && v.trail !== undefined) {
+      if (trailData === null) {
+        trailData = new Float32Array(TRAIL_VERTS);
+        trailBuf = gl.createBuffer();
+        // The pointers are static -- the buffer never changes shape, only its contents -- so they
+        // live in a vertex array built once instead of being repeated every frame.
+        trailVao = gl.createVertexArray();
+        gl.bindVertexArray(trailVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, trailBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, trailData.byteLength, gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, TRAIL_FLOATS * 4, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 4, gl.FLOAT, false, TRAIL_FLOATS * 4, 12);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribPointer(2, 2, gl.FLOAT, false, TRAIL_FLOATS * 4, 7 * 4);
+        gl.bindVertexArray(null);
+      }
+      // The drift is the day's own wind profile read at each mote's height, which is what makes the
+      // memory lean the way the thermals do. An arrow rather than `v.sky.wind`: a detached method is
+      // a call that only happens to work.
+      const nv = v.trail.fill(trailData, eye, (h / 2) / tanY, v.time, trailPx(Math.min(w, h), ratio),
+        (alt) => v.sky.wind(alt));
+      drawn.trailVerts = nv;
+      if (nv > 0) {
+        gl.useProgram(motes.p);
+        gl.uniformMatrix4fv(motes.u.uVP, false, vp);
+        gl.uniform3f(motes.u.uCam, eye[0], eye[1], eye[2]);
+        gl.uniform3f(motes.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
+        gl.uniform1f(motes.u.uBlind, blind);
+        gl.bindVertexArray(trailVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, trailBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, trailData.subarray(0, nv * TRAIL_FLOATS));
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        // Depth-tested, so the fields hide the motes behind them, and depth-mask-off, so a marking
+        // never occludes the sky it is drawn on.
+        gl.depthMask(false);
+        gl.drawArrays(gl.TRIANGLES, 0, nv);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+        gl.bindVertexArray(null);
       }
     }
 

@@ -16,6 +16,8 @@ import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compareGolden, goldenFile, horizonStep, writeGolden } from './golden.mjs';
+import { fly, pilotBook } from './policy.mjs';
+import { TRAIL_INK, TRAIL_LIFT, TRAIL_SECONDS } from '../src/trail.js';
 import { AFTERNOON_SECONDS, BLIND_ENVELOPE } from '../src/sky.js';
 import { HORIZON_FRAC, framing } from '../src/cam.js';
 
@@ -109,6 +111,17 @@ const POSES = [
   // button all live there, and any one of them can be pushed under another.
   { name: 'edge-phone', width: 390, height: 844, dsf: 2, touch: true, seconds: 0, edge: true,
     claim: 'that column edge on a phone: strip, sentence and tone button, none over another' },
+  // The variometer's memory, painted where it was read. Flown rather than staged for the same
+  // reason `edge` is flown: the frame is a claim about what the day does to a pilot, and a marking
+  // placed by hand would be a picture of somebody's arithmetic. The pilot is `tools/policy.mjs`, the
+  // one that flies days 1 and 2 home with nothing but the panel, so the specks in this frame are the
+  // record of a flight the game can actually be flown on -- drifting on the wind, as they please.
+  { name: 'trail', width: 1440, height: 900, seconds: 0, flown: true,
+    claim: 'the air already flown, seen from in front: the pilot has turned the camera on the column she left and is flying on from' },
+  // The same second of the same flight on a phone, because the marking is sized in CSS pixels and a
+  // phone is half the size of the monitor it was judged on. `trailPx` is the law this checks.
+  { name: 'trail-phone', width: 390, height: 844, dsf: 2, touch: true, seconds: 0, flown: true,
+    claim: 'that memory of the air reads as a mark and not a smudge on a 390 px screen' },
 ];
 
 /**
@@ -130,6 +143,41 @@ const KNOT_BAND = { aim: 0.28, min: 0.12, max: 0.42 };
  * fact about the day worth printing, not a frame to accept.
  */
 const EDGE_WALK_SECONDS = 600;
+
+/**
+ * Which day the marking is photographed on, and how long the pose will fly to catch it there.
+ *
+ * Day 2, because it is the only day whose sky is worth a picture of this instrument. The first
+ * twenty minutes of each were flown with `tools/pilot.mjs` and scanned: on day 1 the strongest air
+ * the memory ever held was +0.74 m/s and on day 3 +0.78, so on those days the marking has nothing
+ * to say except *marginal* -- and the colour law has a range precisely because +0.2 and +2.3 are
+ * different decisions. Day 2 puts the pilot in a -39 deg turn at +2.19 m/s 747 s out, with +2.29
+ * m/s still warm in the memory and all 160 samples of track on screen, the oldest of them a minute
+ * and more of drift away from where it was read.
+ *
+ * Fifteen minutes is that with room for the day to breathe. A walk that came up empty prints as a
+ * fact about the atmosphere rather than being accepted as a frame.
+ */
+const TRAIL_DAY = 1;
+const TRAIL_FLIGHT_SECONDS = 900;
+/** m/s the memory has to hold for the frame to be worth the flight: see `TRAIL_STRONG`. */
+const TRAIL_LIFT_WANTED = 1.0;
+/** How much of the size-and-warmth cue the frame has to show. One flat colour would prove the
+ * marking is on screen and prove nothing about the reading it is supposed to be carrying.
+ *
+ * This is a stop condition and not only a post-hoc complaint, which is what it used to be: flown to
+ * a pilot already settled in a core, the 150 s of memory held nothing but core, and the frame came
+ * out spanning 0.33 of the cue at one hot size. Asking the day for a frame that spans the ramp is
+ * what asks for the moment a pilot has just arrived in the lift, with the approach still behind her. */
+const TRAIL_SPREAD_WANTED = 0.4;
+/** Motes drawn, not samples held: sink leaves samples on the books that paint nothing, and a frame
+ * of four motes is a smudge rather than a record. */
+const TRAIL_MOTES_WANTED = 24;
+/**
+ * How much of the frame the marking has to paint, measured off the flown frame and then halved, so
+ * the check fails on a marking that has become a whisper without failing on a stray cloud.
+ */
+const TRAIL_INK_FLOOR = 0.004;
 
 for (const pose of POSES) {
   // `seconds` is required, not optional: a pose that does not say how far into the day it is has
@@ -532,6 +580,177 @@ for (const pose of selected) {
       + `${seen.hi.hz} Hz); pill "${seen.pill}"`);
   }
 
+  let trailSeen = null;
+  if (pose.flown === true) {
+    const seen = await page.evaluate(([src, book, limit, ink, day, want, secs, spreadWant, moteWant]) => {
+      const cb = window.cloudbase;
+      const w = cb.world;
+      cb.launch(day);
+      window.__pilot = new Function('state', `return (${src})(state, ${JSON.stringify(book)});`);
+      let flown = 0;
+      let s = cb.state();
+      let best = 0;
+      let painting = 0;
+      let span = 0;
+      // Diagnostics for a pose that times out: which of the things it asks for the day never gave,
+      // rather than a guess from the last second of it.
+      let offCore = 0;
+      let bestOff = 0;
+      while (flown < limit && s.landed === null && s.ended === null) {
+        const c = window.__pilot(s);
+        cb.setStick(c.aileron, c.elevator);
+        cb.step(0.25, false);
+        flown += 0.25;
+        s = cb.state();
+        // What the memory would paint right now, counted the way `Trail.fill` counts it, so the pose
+        // stops on a frame that shows the ramp instead of on the first frame that shows a marking.
+        best = 0;
+        painting = 0;
+        let faint = 1;
+        let hot = 0;
+        for (let i = 0; i < w.trail.n; i += 1) {
+          const wa = w.trail.buf[i * 5 + 3];
+          best = Math.max(best, wa);
+          const k = cb.trailStrength(wa);
+          if (k < ink) continue;
+          painting += 1;
+          faint = Math.min(faint, k);
+          hot = Math.max(hot, k);
+        }
+        span = painting === 0 ? 0 : hot - faint;
+        if (c.mode !== 'core') {
+          offCore += 1;
+          if (s.agl > 300 && best >= want) bestOff = Math.max(bestOff, span);
+        }
+        // The frame is a pilot *flying on* with a column behind her: off the core, high enough for
+        // the sky to have room in it, and with a memory that still holds the core she left and the
+        // weak air around it. Circling inside the lift was the first attempt and it is the wrong
+        // picture twice over -- a pilot does not consult a memory while she is still in the lift that
+        // made it, and a memory sampled entirely inside a core is one hot colour, which is the marking
+        // on screen and nothing about the air it remembers. The vertical speed is deliberately not
+        // part of this: flown off a core on day 2 the pilot spends the next minute in the air the
+        // column spilled into, at +0.6, and asking her to be sinking as well asks for a moment the
+        // day does not have.
+        if (c.mode !== 'core' && s.agl > 300
+          && best >= want && painting >= moteWant && span >= spreadWant) break;
+      }
+      cb.step(0, true);
+      // And the camera comes round to look at the memory. It has to: the record is astern and a chase
+      // camera looks forward, and with the rig where it normally sits these same 160 samples of lift
+      // painted 18 pixels of a 1440 x 900 frame. `settle` is the rig arriving, on the model's clock.
+      cb.look(true);
+      cb.settle(3);
+      // What the marking is allowed to be made of. It *records* every 22 m of track and filters
+      // when it draws -- it has to, because a memory that joined two cores 3 km apart into one line
+      // across the country would be a picture of nothing -- so the claim to test is not "every
+      // reading is lift" but "exactly the lift readings are drawn, and no ink comes from sink".
+      // Counted here the way `Trail.fill` counts it, from the buffer the flight actually left.
+      // The law comes from the page for the reason `toneHz` does: stringifying `trailStrength`
+      // would strand the `smoothstep` it closes over, and writing the ramp out again here is a
+      // check that agrees with the code by luck. Independence is from the draw loop, which is what
+      // the frame is being asked about; the ramp itself is `tests/trail.test.mjs`'s business.
+      const now = cb.state().t;
+      let drawn = 0;
+      let weakest = Infinity;
+      let strongest = 0;
+      let faintest = 1;
+      for (let i = 0; i < w.trail.n; i += 1) {
+        const wa = w.trail.buf[i * 5 + 3];
+        // `fill` also lets go of a sample once the whole memory has gone by, which is the boundary
+        // `prune` has normally already taken. Counted rather than assumed, so both sides of the
+        // comparison below are counts of the same thing.
+        if (now - w.trail.buf[i * 5 + 4] >= secs) continue;
+        const k = cb.trailStrength(wa);
+        if (k < ink) continue;
+        drawn += 1;
+        // No mote may be drawn for air the panel itself would have called sink.
+        weakest = Math.min(weakest, wa);
+        strongest = Math.max(strongest, k);
+        faintest = Math.min(faintest, k);
+      }
+      // `trailVerts` is what the renderer says it wrote, which is the only account of what reached
+      // the screen; a mote is a quad, so it is six vertices and the comparison below says so.
+      return { flown, verts: cb.info().trailVerts, samples: w.trail.n, held: w.trail.held,
+        best, drawn, weakest, strongest, spread: strongest - faintest, said: w.trailSaid,
+        lastBest: best, lastMotes: painting, lastSpan: span, offCore, bestOff,
+        ship: cb.shipFrame(), state: cb.state() };
+    }, [fly.toString(), pilotBook({ aspect: pose.width / pose.height, tick: 0.25, sky: false }),
+      TRAIL_FLIGHT_SECONDS, TRAIL_INK, TRAIL_DAY, TRAIL_LIFT_WANTED, TRAIL_SECONDS,
+      TRAIL_SPREAD_WANTED, TRAIL_MOTES_WANTED]);
+    const st = seen.state;
+    if (st.landed !== null || st.ended !== null) {
+      errors.push(`the trail pose ended on the ground (${JSON.stringify(st.landed ?? st.ended)})`
+        + ` after ${seen.flown.toFixed(0)} s without catching a core while turning in lift`);
+    } else if (seen.flown >= TRAIL_FLIGHT_SECONDS) {
+      // Which of the four things the frame asks the day for it did not get. Saying only "there was no
+      // lift" was wrong in exactly the case that happened: there was 2.08 m/s of it, and what never
+      // coincided was the span across the memory.
+      errors.push(`${TRAIL_FLIGHT_SECONDS / 60} minutes of day ${TRAIL_DAY + 1} never gave the frame.`
+        + ` The walk ended ${seen.flown.toFixed(0)} s in with ${seen.lastBest.toFixed(2)} m/s at the`
+        + ` memory's strongest (wants >= ${TRAIL_LIFT_WANTED}), ${seen.lastMotes} motes drawn (wants`
+        + ` >= ${TRAIL_MOTES_WANTED}) spanning ${seen.lastSpan.toFixed(2)} of the cue.`
+        + ` It was off a core for ${seen.offCore} of ${seen.flown.toFixed(0)} s, and the widest span`
+        + ` it ever held off a core was ${seen.bestOff.toFixed(2)}, under the`
+        + ` ${TRAIL_SPREAD_WANTED} asked for. The atmosphere changed, or the marking stopped`
+        + ' remembering');
+    }
+    if (Math.abs(st.t - seen.flown) > 1e-5) {
+      errors.push(`the trail pose is ${st.t.toFixed(3)} s into the day after flying `
+        + `${seen.flown.toFixed(1)} s of it, so something else stepped the world`);
+    }
+    if (seen.samples < 12) {
+      errors.push(`the memory holds ${seen.samples} samples, under the 12 (264 m of track) that read`
+        + ' as a record rather than one stray mote');
+    }
+    if (seen.verts <= 0) {
+      errors.push(`the memory holds ${seen.samples} samples and the renderer drew ${seen.verts}`
+        + ' motes of it');
+    }
+    if (seen.verts !== seen.drawn * 6) {
+      errors.push(`${seen.drawn} readings were lift and ${seen.verts / 6} motes are drawn`
+        + ` (${seen.verts} vertices): the marking is not the lift, exactly`);
+    }
+    if (seen.spread < TRAIL_SPREAD_WANTED) {
+      errors.push(`the drawn motes span ${seen.spread.toFixed(2)} of the cue, under the `
+        + `${TRAIL_SPREAD_WANTED} the frame is meant to show: at one flat size and colour the marking`
+        + ' proves it is on screen and nothing about the air it remembers');
+    }
+    if (!(seen.weakest >= TRAIL_LIFT)) {
+      errors.push(`the drawn marking starts at ${seen.weakest.toFixed(3)} m/s, below the `
+        + `${TRAIL_LIFT} deadband: ink where the panel said sink`);
+    }
+    if (!seen.said) {
+      errors.push('the marking has been painted for ' + seen.held.toFixed(0)
+        + ' s and the game has never said in words what it is');
+    }
+    if (st.vz >= 1 || st.agl <= 300) {
+      errors.push(`the frame stopped inside lift or under the cloudbase: ${st.vz.toFixed(2)} m/s at `
+        + `${Math.round(st.agl)} m. The memory is consulted on the way to the next column, not in this`
+        + ' one');
+    }
+    // The frame has to be looking at the thing it is a picture of. `astern` is the player's switch
+    // having arrived; `ahead` is the eye on the side the ship is flying towards, which is what the
+    // switch is for and would fail on a rig told to come about and refusing.
+    if (st.cam.astern < 0.99) {
+      errors.push(`the frame was asked to look back and the camera is ${st.cam.astern} of the way round`);
+    }
+    if (!(st.cam.ahead > 0)) {
+      errors.push(`the camera is ${st.cam.ahead} m along the ship's heading: the eye is behind it, so`
+        + ' the memory is behind the eye too and cannot be in the picture');
+    }
+    // The subject has to be in the picture: the marking starts at the aircraft, and a chase rig
+    // that has not caught up paints a line with nothing it belongs to.
+    if (Math.abs(seen.ship.centre.x) > 0.8 || Math.abs(seen.ship.centre.y) > 0.8) {
+      errors.push(`the aircraft is projected at ${JSON.stringify(seen.ship.centre)}, outside +-0.8`);
+    }
+    trailSeen = { ...seen, state: undefined };
+    console.log(`  trail: flown ${seen.flown.toFixed(0)} s to bank ${st.bank.toFixed(0)} deg at `
+      + `${st.vz.toFixed(2)} m/s, ${Math.round(st.agl)} m; ${seen.samples} samples over `
+      + `${seen.held.toFixed(0)} s of air, ${seen.drawn} of them lift from ${seen.weakest.toFixed(2)} `
+      + `m/s up (cue ${seen.spread.toFixed(2)} of its range, to strength ${seen.strongest.toFixed(2)}),`
+      + ` ${seen.verts / 6} motes of ${seen.verts} vertices, explained ${seen.said}`);
+  }
+
   let knotSeen = null;
   if (Array.isArray(pose.knot)) {
     knotSeen = await page.evaluate(([ranges, want, rig, band, daySeconds]) => {
@@ -730,7 +949,7 @@ for (const pose of selected) {
   const hud = await page.evaluate(() => {
     /** Every HUD box still being shown, in CSS pixels, plus the viewport they live in. */
     const out = {};
-    for (const n of ['tone', 'caption', 'pad', 'hint', 'task', 'instruments']) {
+    for (const n of ['tone', 'look', 'caption', 'pad', 'hint', 'task', 'instruments']) {
       const el = document.getElementById(n);
       if (el === null) continue;
       const r = el.getBoundingClientRect();
@@ -791,6 +1010,34 @@ for (const pose of selected) {
       const against = await compareGolden(page, readFileSync(stored), bareShot, { maxDiffFraction: 0 });
       knotSeen.allowance = Math.min(0.06, Math.max(foot.fraction, against.fraction));
     }
+  }
+
+  if (trailSeen !== null) {
+    // The same subtraction the flock uses, for the same reason: `trailVerts > 0` says the model
+    // wrote a buffer, and only the picture says the buffer reached the screen. Emptying the memory
+    // without moving the clock or the camera leaves the difference as the marking and nothing else.
+    const bare = await page.evaluate(() => {
+      window.cloudbase.world.trail.n = 0;
+      window.cloudbase.step(0, true);
+      // Read before anything is put back: the first version restored the samples here and then
+      // asked what was drawn, which measured a frame that had the marking in it and reported the
+      // marking as zero ink and 318 vertices at once.
+      return window.cloudbase.info().trailVerts;
+    });
+    const bareShot = await page.screenshot({ type: 'png' });
+    const foot = await compareGolden(page, shot, bareShot, { maxDiffFraction: 0 });
+    trailSeen.bare = bare;
+    trailSeen.footprint = foot.fraction;
+    if (bare > 0) {
+      errors.push(`the memory was emptied and ${bare} vertices are still being drawn`);
+    }
+    if (foot.fraction < TRAIL_INK_FLOOR) {
+      errors.push(`the marking paints ${foot.differing} of ${foot.total} px, `
+        + `${(foot.fraction * 100).toFixed(3)}% of the frame, under the `
+        + `${(TRAIL_INK_FLOOR * 100).toFixed(3)}% a player has to be able to find without being told`);
+    }
+    console.log(`  trail ink: ${foot.differing} of ${foot.total} px, `
+      + `${(foot.fraction * 100).toFixed(3)}% of the frame`);
   }
 
   if (pose.knot !== undefined) {

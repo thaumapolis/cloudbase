@@ -13,12 +13,13 @@
     --panel: rgba(16, 20, 26, 0.62);
     --edge: rgba(244, 239, 228, 0.22);
     /* The bottom band. Three things live along the foot of the frame and two of them change size:
-       the control line, the audio toggle above it, and the sentence, whose height is however long
-       the sentence is. Naming the heights once is what lets a narrow viewport lift the sentence
-       clear of the toggle without anyone re-measuring the toggle. */
+       the control line, the row of toggles above it, and the sentence, whose height is however long
+       the sentence is. Naming the heights once is what lets a narrow viewport lift the sentence clear
+       of the toggles without anyone re-measuring them. The row is one button tall however many
+       buttons are in it, which is why they are a row. */
     --hud-edge: max(16px, env(safe-area-inset-bottom));
     --hint-line: 26px;
-    --tone-rise: 40px;
+    --switch-rise: 40px;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1016; }
@@ -72,19 +73,26 @@
      which is what a player steers by a kilometre before there is lift to circle in. */
   #trend { display: block; width: 118px; height: 21px; margin-top: 5px; border-radius: 3px; }
 
-  /* The audio variometer, in a labelled button rather than a hidden key: its whole purpose is
-     invisible, so a player has to be able to see that it exists before they can want it. Above
-     the control line, clear of the caption, and where a thumb already is. `pointer-events` is
-     reopened here because the HUD as a whole is transparent to touch. */
-  #tone {
+  /* The two switches, in one row in the corner where a thumb already is, each in a labelled button
+     rather than a hidden key: what they do is invisible (a tone, a camera), so a player has to be
+     able to see that they exist before they can want them. A row rather than a stack because the
+     caption's clearing height below is measured in buttons, and two buttons stacked would push the
+     sentence up over the instruments on a phone. `pointer-events` is reopened here because the HUD as
+     a whole is transparent to touch. */
+  #switches {
     position: absolute; right: max(14px, env(safe-area-inset-right));
     bottom: calc(var(--hud-edge) + var(--hint-line));
+    display: flex; flex-direction: row-reverse; align-items: center; gap: 8px;
+  }
+  #switches button {
     pointer-events: auto; font: inherit; font-size: 11px; letter-spacing: 0.1em;
     text-transform: uppercase; color: var(--cream); background: var(--panel);
     border: 1px solid var(--edge); border-radius: 999px; padding: 7px 12px;
-    backdrop-filter: blur(7px); -webkit-backdrop-filter: blur(7px);
+    backdrop-filter: blur(7px); -webkit-backdrop-filter: blur(7px); white-space: nowrap;
   }
-  #tone[aria-pressed='true'] { color: var(--ink); background: var(--lift); border-color: var(--lift); }
+  #switches button[aria-pressed='true'] {
+    color: var(--ink); background: var(--lift); border-color: var(--lift);
+  }
 
   #caption {
     position: absolute; left: 50%; transform: translateX(-50%);
@@ -107,10 +115,12 @@
      one HUD element that cannot be composed with the cards: it lives top-right, and on a 360 px
      phone the prose panel reached up into it and its numbers ghosted through the words about them.
      It describes a task that has not started yet anyway; it fades in with the launch. */
-  body.briefing #caption, body.briefing #hint, body.briefing #task, body.briefing #tone { opacity: 0; }
-  /* And the tone button stops taking taps while it is invisible, or a briefing card would carry a
+  body.briefing #caption, body.briefing #hint, body.briefing #task, body.briefing #switches {
+    opacity: 0;
+  }
+  /* And the switches stop taking taps while they are invisible, or a briefing card would carry a
      control that belongs to the flight. */
-  body.briefing #tone { pointer-events: none; }
+  body.briefing #switches button { pointer-events: none; }
 
   /* The stick: a pad you can find without looking for it. */
   #pad {
@@ -148,7 +158,16 @@
   .card[hidden] { display: none; }
   .card {
     position: relative;
-    max-width: 620px; width: 100%; max-height: 92vh; display: flex; flex-direction: column;
+    max-width: 620px; width: 100%;
+    /* Stopping below the instrument panel rather than below the viewport. `92vh` measured 18 px from
+       the top of a 900 px window, and the panel's own bottom is 114 px down, so a card long enough to
+       reach it put its prose over the altimeter -- which is not merely ugly: the panel is translucent
+       and the numbers ghost through the words about them, which is the exact failure `portrait-card`
+       and `small-card` were written to catch on a phone. The instruments now grow a trend strip and a
+       second row of switches, so a card with one more instrument in it cannot be the thing that moves.
+       The 180 is the panel's bottom, a gutter, and the card's own bottom inset; `tools/capture.mjs`
+       measures all of it on every desktop pose, and what does not fit scrolls with the mask below. */
+    max-height: min(92vh, calc(100vh - 180px)); display: flex; flex-direction: column;
     overflow: hidden;
     background: rgba(14,18,24,0.94); border: 1px solid rgba(244,239,228,0.24);
     border-radius: 16px; padding: 22px 24px 18px;
@@ -213,7 +232,7 @@
     #bearing { width: 28px; height: 28px; flex-basis: 28px; }
     #bearing span { font-size: 16px; }
     #hint { display: none; }
-    #tone { font-size: 12px; }
+    #switches button { font-size: 12px; }
     #caption { font-size: 13px; max-width: 94vw; }
     /* A phone held upright shows prose over a dimmed nothing: the card ran to 60 per cent of the
        screen and the scrim went to 0.82 across the whole frame, so the first picture on a phone
@@ -289,15 +308,15 @@
   /* --- the bottom band, last: at equal specificity the later rule is the one that wins, which is
      how the two blocks above get their card heights and how this one gets the caption. ---------- */
   /* On a wide screen the sentence is centred with 360 px of clear gutter either side, so the
-     toggle in the corner and the sentence never meet. The pill is `min(720px, 92vw)`, so its right
-     edge passes the toggle's -- the toggle is about 90 px wide and stands 14 px in from the edge --
-     once the viewport is narrower than 928 px, and a pill that is 92vw wide always overlaps a
-     corner. Below that the two are stacked instead: the sentence above the toggle, both bottom
-     anchored, so a three-line sentence on a 390 px phone cannot run under a control. The extra
-     16 px over the algebra's 928 covers the toggle's own label, which is wider saying there is no
-     audio than saying it is on. `tools/capture.mjs` measures this for every pose, not just phones. */
-  @media (max-width: 944px) {
-    #caption { bottom: calc(var(--hud-edge) + var(--hint-line) + var(--tone-rise)); }
+     switches in the corner and the sentence never meet. The pill is `min(720px, 92vw)`, and the two
+     switches together are about 230 px standing 14 px in from the edge, so the pill's right edge
+     passes them once the viewport is narrower than about 1,070 px, and a pill that is 92vw wide
+     always overlaps a corner. Below that the two are stacked instead: the sentence above the row,
+     both bottom anchored, so a three-line sentence on a 390 px phone cannot run under a control.
+     `tools/capture.mjs` measures this for every pose, not just phones, and it measures both
+     switches. */
+  @media (max-width: 1080px) {
+    #caption { bottom: calc(var(--hud-edge) + var(--hint-line) + var(--switch-rise)); }
   }
 </style>
 </head>
@@ -330,7 +349,10 @@
     <div class="sub" id="light">14:24</div>
   </div>
   <div id="pad"><div id="knob"></div></div>
-  <button id="tone" type="button" aria-pressed="false">tone off</button>
+  <div id="switches">
+    <button id="tone" type="button" aria-pressed="false">tone off</button>
+    <button id="look" type="button" aria-pressed="false">look back</button>
+  </div>
   <div id="caption"></div>
   <div id="hint">arrow keys or drag</div>
 </div>
@@ -356,6 +378,8 @@
       <dt>km/h</dt><dd>the speed the wing feels. 103 covers the most ground for the height it costs; 78 is as slow as it flies.</dd>
       <dt>m/s</dt><dd>the variometer: how the air is moving, <i>not</i> how you are. A steep turn sinks about a metre a second, so +0.6 here can still be height going away.</dd>
       <dt>amber</dt><dd>a weak reading is news: a column drags air in through a circle wider than itself, so small and creeping up means lift is that way. The line under the numbers is the last minute of the variometer, close up &mdash; follow it while it climbs.</dd>
+      <dt>specks</dt><dd>the sky keeping score: each one is a reading taken where it is, warm and big
+        where the air rose hardest, drifting off downwind with the air it marked. <b>B</b> looks back.</dd>
       <dt>&#8593;</dt><dd>which way to turn for the turnpoint, and how far off it is.</dd>
       <dt>swifts</dt><dd>the dark marks that hold still while everything else moves: they fly a track over
         the ground, not a circle through the air, and they eat what the air carries up &mdash; so a knot of
@@ -378,6 +402,8 @@
     <dl>
       <dt data-row="drag">drag</dt><dd data-row="drag">on a phone: press anywhere and drag. Left and right rolls, up and back pitches.</dd>
       <dt>&larr; &rarr;</dt><dd>roll. Bank to turn; a steep turn keeps you inside a narrow column.</dd>
+      <dt>B</dt><dd>look back: swings the camera round the aircraft to look at the air you have already
+        flown, and back again. The memory of a thermal is behind you and the chase view looks forward.</dd>
       <dt>&uarr; &darr;</dt><dd>elevator selects a <i>speed</i>, not a direction: back stick for 78 km/h, forward for 180. What each costs in height is the game.</dd>
     </dl>
     <p>Fly about 100 km/h between the clouds and 80 when the variometer goes amber. Flying faster
