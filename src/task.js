@@ -34,17 +34,31 @@ export const MARK_RADIUS = 2000;
  * solution in `glider.js#cruise` predicts 57 km/h over the ground at a forecast core of +2.0 m/s
  * in 2 m/s of headwind, and 82 km/h in the day's best cores. Forty minutes of afternoon
  * (`sky.js#AFTERNOON_SECONDS`) therefore buys about 22 km at forecast pace and 37 km in strong
- * air, which is what the three days below are sized against.  Measured on the courses the setter
- * actually produces: day 1 is 21 km, twenty-two minutes at forecast pace and meant to be brought
- * home; day 2 is 34 km, thirty-six minutes at forecast pace, so it asks for the pace and no
- * mistakes; day 3 is 50 km, which no one closes at forecast pace and a good flight closes in the
- * best cores -- which is why the score is the distance completed rather than a binary on whether
- * the task closed.  The third day's hops are shorter than the second day's in exchange: a triangle
- * has four legs to fly and the afternoon does not grow with the turnpoints.
+ * air, which is what the three days below are sized against.
+ *
+ * The courses themselves are what the setter produces on those sites -- 8.2 out and 8.2 back, then
+ * 10.5 + 9.5 + 8.2, then 10.5 + 12.4 + 11.6 + 8.2 km -- and all three have been flown by the pilot in
+ * `tools/pilot.mjs`, on the panel alone and over the whole afternoon, with no knowledge of where the
+ * lift is.  Day 1 closes in 16.6 min with 334 m over the field; day 2 closes in 28.1 min with 332 m,
+ * which is the pace and no mistakes; day 3 does not close -- it takes all three turns, flies 38.5 km
+ * of its 42.6, and is put down softly 4.1 km short of home at 24.3 min, which is why the score is the
+ * distance completed rather than a tick in a box.
+ *
+ * Those reaches are set against a cliff rather than against a taste, and the cliff is sharp.  Day 1
+ * was set at 11 km reach and was not closeable at all: the same pilot landed out at 20.7 min with
+ * 5.9 km to go, having found nothing above +1.7 m/s while the day's +3.3 m/s cores stood 4-10 km off
+ * the line.  The afternoon clock took the last of the margin -- heat is 0.94 of peak at the launch and
+ * 0.62 by the end of such a flight -- but the day was already only crawling when the heat was held at
+ * peak, so the clock says when the margin went, not why it was so thin.  The columns are why: 22-27
+ * of the 88 stand at any minute, about 6 km apart, which leaves a straight leg reading +0.1 to
+ * +0.5 m/s and makes any hop much past 10 km a bet on one cloud working at the hour you arrive.  9 km
+ * is still a task and not a stroll, and 11 km is still a day and not a lost cause: at 8 km reach the
+ * same pilot closes day 1 in 6.6 min without ever asking more than +0.2 m/s of the sky, and at 12 km
+ * reach it lands out on day 2 four and a half kilometres short of its first turnpoint.
  */
 const DAYS = [
-  { hops: 1, reach: 11000, name: 'Out and back' },
-  { hops: 2, reach: 14000, name: 'Across the valley' },
+  { hops: 1, reach: 9000, name: 'Out and back' },
+  { hops: 2, reach: 11000, name: 'Across the valley' },
   { hops: 3, reach: 13000, name: 'The long triangle' },
 ];
 
