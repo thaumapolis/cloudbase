@@ -76,6 +76,7 @@ function fly(state, book) {
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
   const p = window.__pilotMemory ?? (window.__pilotMemory = {
     bank: 0, core: 0, lift: 0, mc: 0.5, rate: 0, agl: state.agl, ias: state.ias,
+    seek: 1, huntTime: 0, vSum: 0, vN: 0,
   });
   const rel = wrap(state.markBearing);
 
@@ -146,6 +147,32 @@ function fly(state, book) {
   const inCore = lifting && !losing && !paidFor;
   p.core = inCore ? p.core + book.tick : 0;
 
+  // --- working the hint -----------------------------------------------------------------------
+  // A column announces itself before the aircraft is inside it: the air arriving at a shaft is
+  // convergent, so the variometer reads a fraction of the core from a kilometre or two out (the
+  // README measures +0.3 m/s at 1.5 km, and the test holds the hint inside 1 km of the column that
+  // owns it).  A weak reading like that is not lift to circle in -- it is a direction, and the only
+  // forward-looking lift signal the panel offers.  So compare each window of variometer with the one
+  // before it and keep whichever side of the leg it was better on: a hill climb on the instrument a
+  // glider actually carries, with no god's-eye knowledge of where the lift is.
+  const samples = Math.max(1, Math.round(book.huntEvery / book.tick));
+  p.vSum += state.vz;
+  p.vN += 1;
+  if (p.vN >= samples) {
+    const mean = p.vSum / p.vN;
+    // 0.02 m/s is the deadband: below that the difference is the column's own breathing, not a clue.
+    if (p.vPrev !== undefined && mean < p.vPrev - 0.02) p.seek = -p.seek;
+    p.vPrev = mean;
+    p.vSum = 0;
+    p.vN = 0;
+  }
+  // Worth doing only when the height in hand does not pay for the leg -- the same bar the
+  // sky-reading pilot flies under -- and only for one stretch at a time, because a circle that never
+  // pays is how a hunt like this ends in a field.
+  const hunting = aim === null && !inCore && state.vz < 0.2 && spare < book.needSky
+    && p.huntTime < book.huntGive;
+  p.huntTime = hunting ? p.huntTime + book.tick : 0;
+
   // Bank: aim for a bank angle rather than at the heading error, or the arrow is overshot every
   // time. In a core the bank is chosen by the lift, because the turn is charged for twice -- once in
   // the load factor and once in the speed needed to fly it -- and 42 degrees of that in weak air is
@@ -162,6 +189,12 @@ function fly(state, book) {
     // the screen. Only while the height in hand does not pay for the leg; with height in hand the
     // leg is the answer and this is the same code path the instrument-only pilot flies.
     want = clamp((aim.off * 180) / Math.PI * 2.2, -45, 45);
+  } else if (hunting) {
+    // The straight line is not where the lift is, so bank the way the variometer liked last and let
+    // the next window say whether that was the right idea.  The line comes back on its own: this
+    // branch stops the moment the hint is strong enough to enter, or the hunt has had its minute.
+    p.bank = 0;
+    want = clamp((rel * 180) / Math.PI * 2.2 + p.seek * book.huntBank, -45, 45);
   } else {
     p.bank = 0;
     // The arrow is the way to the turnpoint, not the way to the lift. A core is about 500 m wide and
@@ -185,7 +218,8 @@ function fly(state, book) {
   const trim = -Math.log(ratio) / (ratio < 1 ? book.stickAft : book.stickFwd);
   const elevator = clamp(trim + (state.ias - target) / 120 + dIas * 0.05, -0.55, 0.7);
   const seeking = aim !== null && !inCore && state.vz < 0.2 && spare < book.needSky;
-  return { mode: inCore ? 'core' : seeking ? 'sky' : 'leg', aileron, elevator, target, rate: p.rate };
+  return { mode: inCore ? 'core' : seeking ? 'sky' : hunting ? 'hint' : 'leg',
+    aileron, elevator, target, rate: p.rate };
 }
 
 const pkg = await import(process.env.PLAYWRIGHT_ENTRY
@@ -218,6 +252,10 @@ await page.evaluate(([src, book, dayIndex]) => {
   // height of the bases is what every cumulus in the day is sitting at, which the player reads off
   // the sky and this takes from the model as LCL.
   lean: 0.85, base: LCL, needSky: 900,
+  // Working the hint: seconds of variometer per comparison, the bank to hunt in (about 500 m across
+  // at cruise, which is the scale of a column), and how long a hunt that finds nothing may last
+  // before the pilot goes back to flying the line.
+  huntEvery: 6, huntBank: 25, huntGive: 120,
   // NDC across -> radians off the nose, for the viewport this page is opened at. `cloudFrame()`
   // reports a cloud's screen position, and the only way to turn that into a bearing is the frame's
   // own half-width in tangent units, which is `framing()`'s business and not something to re-derive.
