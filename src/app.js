@@ -24,6 +24,7 @@ import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDist
 import { clamp, rng, wrapAngle } from './util.js';
 import { CAM_ROLL, framing, rolledUp } from './cam.js';
 import { TREND, Trace, Trend } from './trend.js';
+import { Tone, toneHz } from './tone.js';
 
 const SIM_DT = 1 / 60;
 const DAY_SEED = 20261211;
@@ -72,9 +73,14 @@ export const world = {
   // paints. Both belong to one aircraft, so `launch` empties them; neither is ever absent, which
   // is why they are built here rather than filled in there.
   trend: new Trend(SIM_DT),
+  /** The audio variometer. Off until the player asks, and the asking has to be a gesture. */
+  tone: new Tone(),
   trace: new Trace(TAPE_SECONDS, TAPE_DT),
   /** Seconds of flight since the tape last took a sample; the tape runs at its own rate. */
   tapeClock: 0,
+  /** Whether the audio variometer has ever been introduced in words. Once, whenever it is asked
+   * for -- it may be the third thing a player does, or the fortieth. */
+  toneSaid: false,
   /** How many times the column-edge tactic has been said aloud today, and when last. Two, because
    * the third is nagging; four minutes, because a player who was looking away needs it again. */
   edgeTold: 0,
@@ -140,6 +146,9 @@ function need(value, what) {
 /** The two things the bottom-right line ever says. `HINT.cloud` replaces the controls while the
  * sky itself is the thing that has gone, and `hud()` puts the controls back on exit. */
 const HINT = { fly: '', cloud: 'in cloud — flying on the instruments' };
+/** Whether this is a touch device, read once in `main`: it decides the control line and how the
+ * sentence introducing the tone says how to switch it off again. */
+let coarse = false;
 
 /** Every element the panel writes to, filled by `main` before the first frame. */
 /** @type {Record<string, HTMLElement>} */
@@ -199,6 +208,8 @@ export function launch(day) {
   world.trend.reset();
   world.trace.reset();
   world.tapeClock = 0;
+  // The player's choice outlives the day; the smoothed reading the tone sings does not.
+  world.tone.reset();
   world.edgeTold = 0;
   world.edgeSaid = null;
   camInit();
@@ -500,9 +511,39 @@ function instruments() {
 }
 
 /**
+ * Switch the audio variometer on or off, and say what it is the first time it is asked for.
+ *
+ * Reached from the button and from `T` and from nowhere else, because an `AudioContext` built
+ * outside a user gesture is born suspended and never starts: a page that tried to sing at boot
+ * would leave a control reading "on" that makes no sound.
+ * @returns {void}
+ */
+function toggleTone() {
+  if (world.tone.enabled) {
+    world.tone.disable();
+  } else {
+    world.tone.enable();
+    if (!world.toneSaid) {
+      world.toneSaid = true;
+      say('The tone is the variometer: it climbs when the air climbs and sinks when the air sinks,'
+        + ' and you hear it start before you can see it. '
+        + `${coarse ? 'Tap the button' : 'Press T'} to switch it off.`, 9);
+    }
+  }
+  dom.tone.setAttribute('aria-pressed', String(world.tone.enabled));
+}
+
+/** The button's own words, including the honest answer when the browser has no audio to give. */
+/** @returns {string} */
+function toneLabel() {
+  if (!world.tone.enabled) return 'tone off';
+  return world.tone.running ? 'tone on' : 'no audio';
+}
+
+/**
  * Paint the last minute of variometer in the strip under the bar: oldest at the left, newest at
- * the right, the zero line through the middle, and the window being compared now in the card's
- * amber while it reads higher than the window before it.
+ * the right, zero marked where it falls -- and only when the minute's own span contains it -- and
+ * the window being compared now in the card's amber while it reads higher than the one before it.
  *
  * The amber stretch is drawn over the whole trace rather than instead of it, so the shape that
  * made the call stays visible next to the call.
@@ -606,7 +647,11 @@ function hud() {
   // The number stays the colour of its own level -- amber there means climb, and giving one pixel
   // both meanings would make the strip's amber mean nothing. Whether it is rising is the strip's.
   paintTape();
-
+  // The tone follows the same reading on the day's own clock, and goes quiet when the day is over.
+  // Its silence then is not a change of the player's mind, so `enabled` is left alone.
+  world.tone.set(w, world.time, world.flying ? 1 : 0);
+  const label = toneLabel();
+  if (dom.tone.textContent !== label) dom.tone.textContent = label;
   dom.markDist.textContent = `${(d / 1000).toFixed(1)} km`;
   // Which way to turn. Everything else in the panel is a number about the leg; this is the only
   // thing that says where the leg is, and without it the turnpoint is a rumour.
@@ -893,7 +938,8 @@ function fatal(message) {
 
 /** @returns {void} */
 function main() {
-  for (const n of ['world', 'alt', 'spd', 'vz', 'day', 'varioFill', 'trend', 'markDist', 'markName', 'need',
+  for (const n of ['world', 'alt', 'spd', 'vz', 'day', 'varioFill', 'trend', 'tone',
+    'markDist', 'markName', 'need',
     'caption', 'pad', 'knob', 'bearing', 'cards', 'hint', 'overKicker', 'overTitle', 'overLine',
     'overScore']) {
     dom[n] = id(n);
@@ -916,15 +962,23 @@ function main() {
   launch(0);
   // The one line of control help. What a person has to press depends on what they are holding, and
   // on a phone "arrow keys" is a sentence about somebody else's device.
-  HINT.fly = window.matchMedia('(pointer: coarse)').matches
-    ? 'drag anywhere to fly' : 'arrow keys to fly';
+  coarse = window.matchMedia('(pointer: coarse)').matches;
+  HINT.fly = coarse ? 'drag anywhere to fly' : 'arrow keys to fly';
   dom.hint.textContent = HINT.fly;
 
   document.addEventListener('keydown', (e) => {
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+    // `T` is the same switch as the button and goes through it, so the two cannot disagree about
+    // what the button says. A keydown is a gesture, which is all the audio rule asks for.
+    if (e.code === 'KeyT' && !e.repeat) {
+      e.preventDefault();
+      toggleTone();
+      return;
+    }
     keys.add(e.code);
   });
   document.addEventListener('keyup', (e) => keys.delete(e.code));
+  dom.tone.addEventListener('click', toggleTone);
   dom.world.addEventListener('pointerdown', pointerStart);
   window.addEventListener('pointermove', pointerMove);
   window.addEventListener('pointerup', pointerEnd);
@@ -1087,6 +1141,16 @@ const harness = {
   ground(x, z) {
     return heightAt(need(world.height, 'ground'), x, z);
   },
+  /**
+   * The pitch a given reading of the air should be singing.
+   *
+   * Exposed so a check can compare the oscillator against the mapping rather than against a copy
+   * of the mapping in the check -- the same reason `markScrollable` is here.
+   * @param {number} w @returns {number}
+   */
+  toneHz(w) {
+    return toneHz(w);
+  },
   /** What the renderer says it drew, after painting one more frame. */
   info() {
     renderFrame();
@@ -1115,6 +1179,14 @@ const harness = {
       // reading rather than a line going nowhere.
       trend: { delta: Number(world.trend.delta.toFixed(3)), improving: world.trend.improving,
         side: world.trend.side, mean: Number(world.trend.mean.toFixed(3)) },
+      // What the audio variometer is doing, read off the oscillator rather than off the intention,
+      // so a tool can prove the pitch followed the air rather than the plan.
+      tone: {
+        enabled: world.tone.enabled, running: world.tone.running, reason: world.tone.reason,
+        hz: world.tone.nodes === null ? null
+          : Math.round(world.tone.nodes.osc.frequency.value * 10) / 10,
+        w: Number(world.tone.w.toFixed(3)),
+      },
       heading: g.heading, n: g.n, clouds: sky.clouds.length, parcels: sky.parcels.length,
       cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
       taskIndex: task.index, taskDone: task.done, landed: g.landed, ended: world.ended,

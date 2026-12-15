@@ -104,6 +104,11 @@ const POSES = [
   // saying it the walk runs out and the pose reports what it was looking for.
   { name: 'edge', width: 1440, height: 900, seconds: 0, edge: true,
     claim: 'the strip under the variometer climbing a column edge while the game says so' },
+  // The same instant on the smallest phone worth designing for, because that is where the bottom
+  // of the screen is contested: the sentence, the tape it describes and the audio variometer's
+  // button all live there, and any one of them can be pushed under another.
+  { name: 'edge-phone', width: 390, height: 844, dsf: 2, touch: true, seconds: 0, edge: true,
+    claim: 'that column edge on a phone: strip, sentence and tone button, none over another' },
 ];
 
 /**
@@ -153,6 +158,10 @@ const browser = await engine.launch();
 const recording = process.env.UPDATE_GOLDEN === '1';
 mkdirSync(SHOTS, { recursive: true });
 const failures = [];
+
+/** A layout box as four round numbers, for the error lines that quote one. */
+/** @param {number[]} b @returns {string} */
+const boxText = (b) => b.map((v) => Math.round(v)).join(',');
 
 for (const pose of selected) {
   const page = await browser.newPage({
@@ -426,6 +435,9 @@ for (const pose of selected) {
   }
 
   if (pose.edge === true) {
+    // The tone is a control, so it is driven as one: a real click on the real button, which is the
+    // only thing that can start an AudioContext, before the day is flown.
+    await page.click('#tone');
     const seen = await page.evaluate(([limit]) => {
       const cb = window.cloudbase;
       const pill = document.getElementById('caption');
@@ -434,7 +446,14 @@ for (const pose of selected) {
         && /line under the variometer/.test(pill.textContent);
       let flown = 0;
       let s = cb.state();
-      while (flown < limit && s.landed === null && !(s.trend.improving && s.vz < 0.25 && says())) {
+      // The two instants furthest apart in the air, so that "the pitch follows the variometer" is
+      // said about the walk rather than about a frame picked because it agreed.
+      let lo = { vz: Infinity, hz: 0 };
+      let hi = { vz: -Infinity, hz: 0 };
+      while (flown < limit && s.landed === null) {
+        if (s.vz < lo.vz) lo = { vz: s.vz, hz: s.tone.hz };
+        if (s.vz > hi.vz) hi = { vz: s.vz, hz: s.tone.hz };
+        if (s.trend.improving && s.vz < 0.25 && says()) break;
         s = cb.step(0.5, false);
         flown += 0.5;
       }
@@ -450,6 +469,9 @@ for (const pose of selected) {
         if (img[i] > 200 && img[i + 1] > 140 && img[i + 1] < 215 && img[i + 2] < 120) amber += 1;
       }
       return { ...cb.state(), flown, ink, amber, tape: [tape.width, tape.height],
+        lo, hi,
+        label: document.getElementById('tone').textContent.trim(),
+        pressed: document.getElementById('tone').getAttribute('aria-pressed'),
         pill: pill.classList.contains('show') ? pill.textContent.trim() : '' };
     }, [EDGE_WALK_SECONDS]);
     // The walk is the only thing between the pose's own zero seconds and this frame, so the day's
@@ -480,9 +502,34 @@ for (const pose of selected) {
       errors.push(`the window is rising and ${seen.amber} px of the strip are amber, so the cue`
         + ' the card teaches is not on the screen');
     }
+    // The audio variometer, asserted through the control a player uses rather than through the
+    // object the control writes to.
+    if (seen.pressed !== 'true' || seen.label !== 'tone on') {
+      errors.push(`the tone button was clicked and reads "${seen.label}" with aria-pressed`
+        + ` ${String(seen.pressed)}`);
+    }
+    if (!seen.tone.enabled || !seen.tone.running) {
+      errors.push('the tone button was clicked and no oscillator is running: '
+        + JSON.stringify({ enabled: seen.tone.enabled, running: seen.tone.running,
+          reason: seen.tone.reason }));
+    }
+    // The oscillator against the mapping the page publishes, and against the air it was fed. The
+    // first says the wire is connected; the second says it is connected the right way up.
+    const want = await page.evaluate((w) => window.cloudbase.toneHz(w), seen.tone.w);
+    if (Math.abs(seen.tone.hz - want) > 0.2) {
+      errors.push(`the oscillator sings ${seen.tone.hz} Hz and the mapping says ${want} Hz for the`
+        + ` ${seen.tone.w} m/s it is smoothing`);
+    }
+    if (seen.hi.vz - seen.lo.vz > 0.05 && !(seen.hi.hz > seen.lo.hz)) {
+      errors.push(`over ${seen.flown.toFixed(0)} s the air varied `
+        + `${(seen.hi.vz - seen.lo.vz).toFixed(2)} m/s and the pitch went ${seen.lo.hz} Hz at`
+        + ` ${seen.lo.vz.toFixed(2)} m/s to ${seen.hi.hz} Hz at ${seen.hi.vz.toFixed(2)}`);
+    }
     console.log(`  edge: ${seen.flown.toFixed(1)} s to ${seen.vz.toFixed(2)} m/s rising `
       + `${seen.trend.delta} against ${seen.trend.mean}, side ${seen.trend.side}; strip `
-      + `${seen.ink} px, ${seen.amber} amber, pill "${seen.pill}"`);
+      + `${seen.ink} px, ${seen.amber} amber; tone ${seen.tone.hz} Hz at ${seen.tone.w} m/s `
+      + `(walk saw ${seen.lo.vz.toFixed(2)}->${seen.lo.hz} Hz, ${seen.hi.vz.toFixed(2)}->`
+      + `${seen.hi.hz} Hz); pill "${seen.pill}"`);
   }
 
   let knotSeen = null;
@@ -671,6 +718,43 @@ for (const pose of selected) {
       return { n: best.n, alt: best.knotAlt, clear: best.clear, range: best.range,
         open: best.open, shipAgl: g.agl, p, flown, vz: g.wAir, verts: cb.info().birdVerts };
     }, [pose.knot, pose.knotMin ?? 12, framing(pose.width / pose.height), KNOT_BAND, AFTERNOON_SECONDS]);
+  }
+
+  // A control a player has to find is a control that has to be visible. The audio toggle is the
+  // only way to hear the variometer, and it is the first HUD element added to the frame's crowded
+  // foot, so it is measured against everything else the panel paints -- in every pose, not only the
+  // two that were invented to look at it. Overlapping boxes are not a layout nicety: one of the two
+  // cannot be read, and a tap lands on whichever the browser drew last. The phone collision this
+  // catches (the toggle under a four-line sentence at 390 px) is the reason the caption is stacked
+  // above the toggle below 944 px in `page.html` rather than centred on the bottom edge everywhere.
+  const hud = await page.evaluate(() => {
+    /** Every HUD box still being shown, in CSS pixels, plus the viewport they live in. */
+    const out = {};
+    for (const n of ['tone', 'caption', 'pad', 'hint', 'task', 'instruments']) {
+      const el = document.getElementById(n);
+      if (el === null) continue;
+      const r = el.getBoundingClientRect();
+      // A thing faded to nothing is not on screen, and cannot be read or tapped.
+      if (getComputedStyle(el).opacity === '0' || r.width === 0) continue;
+      out[n] = [r.left, r.top, r.right, r.bottom];
+    }
+    out.viewport = [window.innerWidth, window.innerHeight];
+    return out;
+  });
+  const toggle = hud.tone;
+  if (toggle !== undefined) {
+    const vw = hud.viewport[0];
+    const vh = hud.viewport[1];
+    if (toggle[0] < 0 || toggle[1] < 0 || toggle[2] > vw || toggle[3] > vh) {
+      errors.push(`the tone button runs off the ${vw}x${vh} frame at ${boxText(toggle)}`);
+    }
+    for (const [other, box] of Object.entries(hud)) {
+      if (other === 'tone' || other === 'viewport') continue;
+      if (toggle[0] < box[2] && box[0] < toggle[2] && toggle[1] < box[3] && box[1] < toggle[3]) {
+        errors.push(`the tone button sits over #${other} at ${boxText(toggle)}`
+          + ` and ${boxText(box)}`);
+      }
+    }
   }
 
   const shot = await page.screenshot({ type: 'png' });
