@@ -1692,7 +1692,14 @@ export function createRenderer(canvas, heightmap) {
   function fillClouds(skyObj, time, eye) {
     order.length = 0;
     for (const c of skyObj.clouds) {
-      if (c.opacity < 0.02) continue;
+      // A pile whose water is below the model's own clear-air floor is not drawn, because the model
+      // has already answered the question: Sky.blindness skips every pile under SOLID_FLOOR, so a
+      // pilot standing in this one is told the air is clear.  Drawing it anyway is what put a
+      // phantom on the front page -- the nearest pile in that frame holds 0.07 of its water, and the
+      // chord through it is 1.9 km, so the shell hid three quarters of the sky behind it and cut the
+      // silhouettes on its own smooth envelope, in the one sky the instruments call transparent.
+      // One medium, one answer: the same constant, imported, decides both.
+      if (c.opacity < SOLID_FLOOR) continue;
       const d = Math.hypot(c.x - eye[0], c.z - eye[2]);
       if (d > CLOUD_RANGE) continue;
       order.push([d, c]);
