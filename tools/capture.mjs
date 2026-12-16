@@ -774,6 +774,8 @@ for (const pose of selected) {
       // Where the eye hangs for a ship at (x, z, alt) pointed along `psi`, from the rig the camera is
       // built from. The clearance that matters belongs to the lens, and the lens sits 30-42 m behind
       // the ship and off to one side of it.
+      // The search holds the ship level, as it always did: `sideFactor` is 1 at zero bank, so this
+      // is the rig exactly, and the clearance it rates is the one a level approach gets.
       const eyeOf = (x, z, alt, psi) => {
         const cos = Math.cos(psi);
         const sin = Math.sin(psi);

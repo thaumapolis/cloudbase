@@ -22,7 +22,7 @@ import { Glider, cruise, densityRatio, sink } from './glider.js';
 import { createRenderer } from './render.js';
 import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
 import { clamp, rng, wrapAngle } from './util.js';
-import { CAM_ROLL, framing, rolledUp } from './cam.js';
+import { CAM_ROLL, framing, rolledUp, sideFactor } from './cam.js';
 import { TREND, Trace, Trend } from './trend.js';
 import { Tone, toneHz } from './tone.js';
 import { Trail, trailStrength } from './trail.js';
@@ -258,8 +258,14 @@ function camAnchor(g) {
   const rig = framing(cam.aspect);
   const cos = Math.cos(cam.psi + cam.astern * Math.PI);
   const sin = Math.sin(cam.psi + cam.astern * Math.PI);
-  return [g.x - cos * rig.back + sin * rig.side, g.alt + rig.rise,
-    g.z - sin * rig.back - cos * rig.side];
+  // The offset crosses to the inside of the turn as the bank builds, so that the wing plane never
+  // passes through the eye -- see `CROSS_BANK` for the angle where it used to. `astern` turns the
+  // berth through half a circle, so looking back the eye sits on the other side and the bank that
+  // carries the plane through it has the opposite sign; reading the bank plainly moves the fault
+  // from one camera to the other rather than curing it.
+  const side = rig.side * sideFactor(g.bank * Math.cos(cam.astern * Math.PI));
+  return [g.x - cos * rig.back + sin * side, g.alt + rig.rise,
+    g.z - sin * rig.back - cos * side];
 }
 
 /** @returns {void} */

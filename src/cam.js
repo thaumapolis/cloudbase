@@ -87,6 +87,56 @@ export const SPAN_SHARE = 0.72;
  *  Scaled with the field below, because what it really holds is the ship's height in the picture:
  *  `rise / slant` is 0.249 at the base field, and the frame is 14.2 degrees taller on a phone. */
 export const RISE_OF_SIDE = 0.53;
+/** The bank at which the eye has crossed to the inside of the turn.
+ *
+ * The eye hangs `RISE_OF_SIDE` of its own lateral offset above the ship, so with the eye on the
+ * left a right bank tilts the wing plane up toward it, and at `atan(RISE_OF_SIDE)` -- 27.9 degrees
+ * -- the plane reaches the eye. Through a few degrees either side of that the whole wing is seen at
+ * a grazing angle and comes back as a dark hairline: one half shows its top, the other its
+ * underside, and neither has a width to read. That attitude is not an extreme, it is where a
+ * thermal is flown, and it is the reason a hard bank looked wrong long after the mesh and the
+ * framing were each found to be right.
+ *
+ * Sliding the eye to the side the wing is going down puts the plane on the far side of the eye for
+ * every bank the model allows, so one face of the wing -- the sunlit one -- is what the frame gets.
+ * The slide is spread over the first 20 degrees so that level flight keeps the rig it was designed
+ * with: a lit flank, a canopy, and a wingtip out against the country the ship is turning across.
+ */
+export const CROSS_BANK = 20 * DEG;
+
+/** How far inside the turn the eye ends up, as a fraction of the offset it starts with.
+ *
+ * The eye does not have to reach the mirror image of itself. What has to hold is the angle it looks
+ * down on the wing at, and that is set by how far it stands off the plane, not by matching the other
+ * side. Three things were measured over eight viewports, both cameras and the whole bank range the
+ * controls hold, and they do not agree on one number:
+ *
+ *   - the grazing angle on the wing: 12.4 degrees at -1, 12.1 at -0.5, 11.0 at -0.25, 9.7 at -0.2;
+ *   - how near a wingtip comes to the frame edge: 0.818 at -1, 0.890 at -0.5, 0.954 at -0.25, where
+ *     a tall phone at full bank in the look-back view is what runs out first;
+ *   - the lift memory a player reads in that same view, as a share of the frame: 0.545 desktop and
+ *     0.297 phone at -1, 0.629 and 0.536 at -0.5, 0.662 and 0.557 at -0.25, against the 0.400 per
+ *     cent `tools/capture.mjs` requires the marking to cover.
+ *
+ * So going all the way across costs the marking and buys nothing, and stopping short crowds the
+ * frame. Half an offset inside is where all three hold with room: the guarantee is the angle, the
+ * camera travels 1.5 offsets instead of two, and the marking stays findable.
+ */
+export const CROSS_TO = -0.5;
+
+/**
+ * The lateral rig's sign and reach: 1 on the side the eye starts on, 0 on the flight line,
+ * `CROSS_TO` of the offset on the inside of the turn.
+ *
+ * @param {number} bank radians, read from the side the eye is on: positive when the wing on that
+ *   side is going down. The chase rig hangs to the left and the look-back rig to the right, so the
+ *   caller turns the ship's bank over when the camera has come about.
+ * @returns {number}
+ */
+export function sideFactor(bank) {
+  return 1 + (CROSS_TO - 1) * clamp(bank / CROSS_BANK, 0, 1);
+}
+
 /** How much of the ship's bank the frame takes.
  *
  * Rolling the camera buys no readable bank angle: the horizon rolls with the aircraft, so the

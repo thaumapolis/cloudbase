@@ -169,6 +169,9 @@ export function cruise(airSink, headwind, vario) {
 
 /** Bank a thermal at, in radians -- tight enough to hold a core, wide enough not to wallow. */
 export const CIRCLE_BANK = 0.85;
+/** The most bank the controls hold, radians: 71.6 degrees. `tests/framing.test.mjs` sweeps to it,
+ *  because what the camera has to survive is the whole range the ship can be flown at. */
+export const MAX_BANK = 1.25;
 
 /** Load factor at that bank, and the speed for minimum sink there. */
 export function circling() {
@@ -308,7 +311,7 @@ export class Glider {
     // one crisply, and why centring a thermal at 90 km/h takes more stick than at 130.
     const rollAuthority = clamp(GLIDER.rollRef / Math.max(this.v, 8), 0.55, 1.6);
     this.rollRate = stick.aileron * 0.85 * rollAuthority;
-    this.bank = clamp(this.bank + this.rollRate * dt, -1.25, 1.25);
+    this.bank = clamp(this.bank + this.rollRate * dt, -MAX_BANK, MAX_BANK);
     if (stick.aileron === 0) this.bank *= Math.exp(-1.6 * dt);
 
     const n = this.n;
