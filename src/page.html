@@ -151,7 +151,16 @@
      memory. The phone rule below was already this rule, arrived at for the second reason. */
   #cards { position: fixed; inset: 0; display: flex; align-items: flex-end;
     justify-content: center; padding: 20px;
-    background: radial-gradient(120% 120% at 50% 10%, rgba(8,12,18,0.35), rgba(8,12,18,0.82)); }
+    /* The scrim seats a card; it is not what makes a card readable, because the card's own ground
+       is rgba(14,18,24,0.94). Weighting it from the top of the frame instead washed the whole
+       picture for as long as the cards were up, and the first thing a player met was prose over a
+       dimmed nothing: measured against the same crops flown twelve seconds later, the top of the
+       sky lost 31 levels of blue and the crown of a cumulus lost 78 -- the cloud the opening card
+       is busy explaining. The portrait rule below already refuses this on a phone, for the same
+       reason and with the same arithmetic; now a monitor refuses it too. Cards are bottom-anchored,
+       so the wash is bottom-anchored, and everything above the horizon stays world. */
+    background: linear-gradient(to bottom, rgba(8,12,18,0) 0%, rgba(8,12,18,0.05) 44%,
+      rgba(8,12,18,0.5) 66%, rgba(8,12,18,0.88) 86%); }
   #cards[hidden] { display: none; }
   /* `[hidden]` alone loses to the rule above: a card that is display:flex is
      still display:flex, which is how all four ended up on screen at once. */
