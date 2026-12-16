@@ -160,9 +160,20 @@ assert.ok(mean(lee) < mean(windward) - 0.1,
   };
   // The arc, not a constant. The game's whole claim is that the sky you launch into is not the sky
   // you land in, and that claim is either arithmetic or it is scenery.
-  assert.ok(heatAt(START_HOUR) < heatAt(PEAK_HOUR) - 0.03,
+  //
+  // Where it peaks, and who says so. `PEAK_HOUR` is an output of the ground's heat store rather
+  // than an hour typed into a curve, and the store is calibrated on a pilot: a summer day in
+  // England is best a little before three, and a ground that holds four hours of sun gets there
+  // without being told. Turn `STORE_TAU` and this reports the hour the model now means, instead of
+  // letting the best flying of the day move in silence.
+  assert.ok(PEAK_HOUR > 14.7 && PEAK_HOUR < 15.2,
+    `the store peaks at ${PEAK_HOUR.toFixed(2)}, outside the 14:42-15:12 the afternoon is set for`);
+  // The launch sits at the top of the afternoon. The drawn ramps put it at 0.94 of their own peak
+  // and the store puts it at 0.99; what that buys is an opening sky with a second half to it, not
+  // a day that starts spending itself on the first leg.
+  assert.ok(heatAt(START_HOUR) > 0.95 * heatAt(PEAK_HOUR),
     `the launch is at heat ${heatAt(START_HOUR).toFixed(2)} against a peak of `
-    + `${heatAt(PEAK_HOUR).toFixed(2)}: there is no afternoon left to plan around`);
+    + `${heatAt(PEAK_HOUR).toFixed(2)}: the day opens spent`);
   // What the launch has to be: a working sky, not a promise of one. Measured here -- 22 clouds being
   // fed, 7 of them deeper than 500 m, the best of them 2.7 m/s at cloudbase -- and the reason the
   // afternoon opens where it does. Two hours earlier, the same model holds two clouds, no tall one
@@ -172,20 +183,38 @@ assert.ok(mean(lee) < mean(windward) - 0.1,
   assert.ok(launch.fed >= 12, `the launch has ${launch.fed} clouds being fed: the opening sky is empty`);
   assert.ok(launch.tall >= 5, `the launch has ${launch.tall} clouds deeper than 500 m: nothing worth committing to`);
   assert.ok(launch.best > 2.4, `the best core at the launch is ${launch.best.toFixed(2)} m/s: no day in it`);
-  // The tall clouds go first. This is the sentence the ending card tells the pilot who runs the day
-  // out -- the towering cumuli are the ones still being fed, and a fed column is the first thing a
-  // falling afternoon stops -- so it is the shape of the day rather than its strength that is checked.
+  // Three-fifths through, the sky is still most itself. This is where the afternoon used to fail
+  // without anyone having looked at it: the drawn ramps were down to eleven fed clouds by 17:00
+  // and to none by 17:30, so the last third of every flight was flown in clear air with weak,
+  // unmarked lift. A ground that stored the sun is still working at that minute -- eighteen
+  // columns at the damp layer, the best of them 2.5 m/s -- and gives it up at the end instead of
+  // leaking it away through the flying hours.
+  const mid = at(AFTERNOON_SECONDS * 0.62);
+  assert.ok(mid.fed > launch.fed * 0.6,
+    `${mid.fed} clouds are still being fed at 17:11, against ${launch.fed} at the launch: the`
+    + ' afternoon is spending itself while the player is still in it');
+  assert.ok(mid.best > 2.0,
+    `the best core at 17:11 is ${mid.best.toFixed(2)} m/s at cloudbase: nothing left to climb in`);
+  // The tall clouds go first, and they go at the end rather than the middle. This is the sentence
+  // the ending card tells the pilot who runs the day out -- the towering cumuli are the ones still
+  // being fed, and a fed column is the first thing a falling afternoon stops -- so it is the shape
+  // of the day rather than its strength that is checked. The sky is still being fed there, which
+  // is the other half: the day goes, it does not switch off.
   at(PEAK_SECONDS);
-  const late = at(AFTERNOON_SECONDS * 0.62);
-  assert.ok(late.tall === 0,
-    `${late.tall} clouds are still deeper than 500 m ${Math.round(AFTERNOON_SECONDS * 0.62)} s in, `
-    + `when the launch had ${launch.tall}: the afternoon is not dying, it is just dimming`);
-  assert.ok(late.fed < launch.fed / 2,
-    `${late.fed} clouds are still being fed three-fifths through, against ${launch.fed} at the launch`);
+  const falling = at(AFTERNOON_SECONDS * 0.85);
+  assert.ok(falling.tall < launch.tall / 2,
+    `${falling.tall} clouds are still deeper than 500 m at 18:19, when the launch had `
+    + `${launch.tall}: the afternoon is not dying, it is just dimming`);
+  assert.ok(falling.fed > 0, 'nothing at all is being fed at 18:19: the day cut out rather than went');
   // And then it is over. Not "thinner" -- over, in the same way it is over for a pilot who is still
-  // airborne when the ground stops paying for thermals.
+  // airborne when the ground stops paying for thermals. The store is not at zero at sunset, because
+  // four hours of heat does not spend itself in an hour of night fall; it is below the floor a
+  // patch of ground needs to let go of anything at all, which is what the two assertions after it
+  // are actually about.
+  const late = at(AFTERNOON_SECONDS * 0.95);
+  assert.equal(late.fed, 0, 'the sky is still being fed at 18:40, which is the one thing the light is supposed to stop');
   const end = at(AFTERNOON_SECONDS);
-  assert.equal(day.heat, 0, `the afternoon ends at heat ${day.heat}`);
+  assert.ok(day.heat < 0.15, `the afternoon ends at heat ${day.heat.toFixed(2)}: the store still has a day in it`);
   assert.ok(day.sources.every((s) => !s.on(day.time)),
     'a patch of ground is still letting go of thermals at sunset');
   assert.equal(end.fed, 0,
@@ -234,7 +263,12 @@ const courses = [0, 1, 2, 3, 4, 5, 6, 7].map((a) => {
   return [{ x: FIELD.x, z: FIELD.z },
     { x: FIELD.x + Math.cos(th) * COURSE_LENGTH, z: FIELD.z + Math.sin(th) * COURSE_LENGTH }];
 });
-const offsets = (threshold) => courses.flatMap((c) => spokeOffsets(c, threshold));
+// Sorted across the spokes, not within each of them: `spokeOffsets` sorts what one spoke found, and
+// the concatenation of eight sorted runs is not a sorted pool. Without this the p50 below is the
+// 40th sample of spoke 4 or 5 rather than the median of the field, which is what the comment above
+// claims and what the paired comparison at the end needs. Measured on the same sky both ways:
+// 0.75/1.75/2.25 km pooled against 3.75/3.75/5.00 km read out of the unsorted concatenation.
+const offsets = (threshold) => courses.flatMap((c) => spokeOffsets(c, threshold)).sort((x, y) => x - y);
 /** The same measurement down one spoke, for the report rather than the bar. */
 /** @param {{x: number, z: number}[]} course @param {number} threshold @returns {number[]} */
 function spokeOffsets(course, threshold) {
@@ -262,8 +296,13 @@ function spokeOffsets(course, threshold) {
 const median = (a) => a[a.length >> 1];
 const hint = offsets(0.05), working = offsets(0.3), strong = offsets(1.0);
 const quartile = (a, q) => a[Math.floor(q * (a.length - 1))];
-assert.ok(median(hint) < 1000,
-  `the first lift a variometer can see is a median of ${(median(hint) / 1000).toFixed(1)} km off the course:`
+// The bar sits between two measurements of this same statistic, both taken today: 0.75-1.00 km on
+// the afternoon as it is, and 1.50 km with the inflow shell switched off (`FRINGE = 0`, which is
+// the failure this assertion exists to catch). The search steps in 250 m bins and the pulse phases
+// move the pooled median by a bin, so a bar at the shipped value would fail on a good day; 1.25 km
+// leaves room on both sides and still fails the shell going away.
+assert.ok(median(hint) < 1250,
+  `the first lift a variometer can see is a median of ${(median(hint) / 1000).toFixed(2)} km off the course:`
   + ' the instrument gives a pilot nothing to steer between one cloud and the next');
 // The worst of the eight spokes, so a dead bearing is reported rather than averaged away.
 const worstSpoke = Math.max(...courses.map((c) => median(spokeOffsets(c, 0.05))));

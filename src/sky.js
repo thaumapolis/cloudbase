@@ -150,24 +150,6 @@ export function hourAt(time) {
 }
 
 /**
- * How hard the ground is driving thermals, 0-1.
- *
- * Two ramps rather than one, because a thermal afternoon is not symmetric: the lift builds over
- * hours as the soil gives back what it has been storing, and it goes in under one when the sun
- * drops below the haze and the surplus stops at once.  The peak sits at a quarter past three,
- * which is where any pilot who has flown a task expects it, and `heat` is what every source's
- * own strength is multiplied by -- so this is not a spawn rate, it is the buoyancy.
- */
-export const PEAK_HOUR = 14.9;
-/** @param {number} hour @returns {number} */
-export function heatAt(hour) {
-  const rise = clamp((hour - 11.4) / (PEAK_HOUR - 11.4), 0, 1);
-  const fall = clamp((SUNSET_HOUR - hour) / (SUNSET_HOUR - PEAK_HOUR), 0, 1);
-  const t = Math.min(rise, fall);
-  return t * t * (3 - 2 * t);
-}
-
-/**
  * How wide a stopped cloud may be, relative to how deep it is.  1.6 is aspect 3.2; the test band
  * for a remnant still visible enough to matter is 4.5, and the median measured over the whole
  * afternoon with this bound in place is well under 3.
@@ -198,11 +180,92 @@ const AZ_SUNSET = 5.00;      // ... round to west-north-west
 /** @param {number} hour @returns {Vec3} */
 export function sunAt(hour) {
   const day = clamp((hour - SUNRISE_HOUR) / (SUNSET_HOUR - SUNRISE_HOUR), 0, 1);
-  const elev = Math.max(0.0, Math.sin(Math.PI * day)) * SUN_MAX_ELEV;
+  const elev = lightAt(hour) * SUN_MAX_ELEV;
   const azim = AZ_SUNRISE + (AZ_SUNSET - AZ_SUNRISE) * day;
   const horiz = Math.cos(elev);
   return [Math.sin(azim) * horiz, Math.sin(elev), -Math.cos(azim) * horiz];
 }
+
+/**
+ * How much light reaches the ground at this hour, 0 at either horizon.
+ *
+ * The sine `sunAt` puts the sun on, asked for the ground rather than for the sky. It is the
+ * input to the store below, and it is deliberately the same number and not a second curve that
+ * happens to agree with it.
+ */
+/** @param {number} hour @returns {number} */
+function lightAt(hour) {
+  const day = clamp((hour - SUNRISE_HOUR) / (SUNSET_HOUR - SUNRISE_HOUR), 0, 1);
+  return Math.max(0, Math.sin(Math.PI * day));
+}
+
+/**
+ * How hard the ground is driving thermals, 0-1 -- an afternoon integrated, not drawn.
+ *
+ * The ground is a heat store: soil and the air in contact with it warm slowly and give it back
+ * slowly, so the drive lags the sun, and the lag is why an afternoon has a second half to plan
+ * around.  The surplus goes quickly once the sun drops into the haze, because then there is
+ * nothing left holding the store up: two time constants, one for the sun and one for its absence,
+ * and no shape imposed between them.
+ *
+ * `STORE_TAU` is the only dial and it is calibrated rather than tasted.  At four hours the peak
+ * lands at 14:58 -- the hour a pilot who has flown a task expects, and the hour this file used to
+ * assert by hand.  `tests/sky.test.mjs` holds that hour, so turning the dial says out loud what
+ * the afternoon then does instead of quietly moving the best flying of the day.
+ *
+ * What the store says and the ramps did not: the afternoon keeps most of its drive until nearly
+ * sunset -- 0.85 of the peak at 17:30, against the 0.34 the ramps drew -- and then goes in the
+ * last quarter-hour.  A half-way version of that is not available to a store, which is the point
+ * of it: the lift that is left at 17:30 is the same heat that was put in before three.
+ */
+const STORE_TAU = 4.0 * 3600;    // s: how long the ground holds what the sun put into it
+const NIGHT_TAU = 0.30 * 3600;   // s: once the light is under HAZE_LINE the surplus stops
+/**
+ * The light below which the store stops being filled, 0.2 of the day's brightest minute.
+ *
+ * That is the sun 11 degrees up, three quarters of an hour before it sets -- the long path
+ * through the air takes the surplus before the sun is anywhere near the horizon, which is why
+ * a pilot says a day "goes" well before sunset rather than at it.
+ */
+const HAZE_LINE = 0.20;
+
+/** Minutes from half past four in the morning, at which the store holds this much heat. */
+const HEAT_STEP = 60;            // s of model time per integration step
+const HEAT_FROM = SUNRISE_HOUR - 0.5;
+const HEAT_TABLE = (() => {
+  /** @type {number[]} */
+  const out = [];
+  let store = 0;
+  for (let s = HEAT_FROM * 3600; s <= SUNSET_HOUR * 3600 + 1; s += HEAT_STEP) {
+    const light = lightAt(s / 3600);
+    store += (light - store) / (light < HAZE_LINE ? NIGHT_TAU : STORE_TAU) * HEAT_STEP;
+    out.push(store);
+  }
+  const top = out.reduce((m, v) => Math.max(m, v), 0);
+  return out.map((v) => v / top);
+})();
+
+/** @param {number} hour @returns {number} */
+export function heatAt(hour) {
+  const x = (hour - HEAT_FROM) * (3600 / HEAT_STEP);
+  const i = clamp(Math.floor(x), 0, HEAT_TABLE.length - 2);
+  return clamp(HEAT_TABLE[i] + (HEAT_TABLE[i + 1] - HEAT_TABLE[i]) * (x - i), 0, 1);
+}
+
+/**
+ * The hour the afternoon peaks at, measured off the store.
+ *
+ * An output, not a constant: it is where `HEAT_TABLE` is highest, so it moves when `STORE_TAU`
+ * does, and the tests that plan a flight around the peak are then planning around the same hour
+ * the model has.
+ */
+export const PEAK_HOUR = (() => {
+  let best = 0;
+  for (let i = 1; i < HEAT_TABLE.length; i += 1) {
+    if (HEAT_TABLE[i] > HEAT_TABLE[best]) best = i;
+  }
+  return HEAT_FROM + best * (HEAT_STEP / 3600);
+})();
 
 const BUBBLE_RISE = 0.86;   // a packet climbs at a little under its own peak vertical speed
 const ENTRAIN = 0.20;       // metres of radius gained per metre of climb
