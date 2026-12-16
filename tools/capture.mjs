@@ -44,13 +44,15 @@ const POSES = [
   // against sky rather than haze. That they *work* the lift is `birds.test.mjs`'s business; what the
   // frame is asked to prove is that the birds are here, and painted as a flock.
   //
-  // The one stand-off is 220 m, and it was picked by photographing the same knot at 60, 140, 300 and
-  // 600 m rather than by arithmetic. A knot is a swarm 100-150 m across, not a ball, and the size of
-  // a drawn swift is on a floor below 191 m (`render.js`'s `BIRD_FLOOR`), so the two knobs move
-  // together: at 60-90 m the swarm is wider than the frame and the picture is three hairlines and
-  // empty sky, and by 300 m the marks are 4 px. At 220 m the swarm covers about a third of the
-  // picture's width and reads as the thing the caption is pointing at.
-  { name: 'knot', width: 1440, height: 900, seconds: 180, knot: [220],
+  // The one stand-off is 100 m, chosen by photographing the same knot at 90, 130, 150, 220, 300, 400,
+  // 550 and 700 m rather than by arithmetic, and the measurement is the surprising part: the ink the
+  // flock puts on the frame *saturates* with range (0.16 per cent at 90 m, 0.10 at 130-220, 0.17 at
+  // 400 and beyond) because a drawn swift sits on `render.js`'s `BIRD_FLOOR` -- past about 190 m its
+  // projected span stops shrinking, so backing away only packs the same marks into a smaller angle
+  // while the birds stop reading as animals. Under 190 m the mark grows as 1/range and the birds become
+  // birds: at 100 m a swift is some 30 px of swept wing, and the frame holds the swarm, the column it
+  // stands in, and the airfield under all of it, which is the story the caption tells.
+  { name: 'knot', width: 1440, height: 900, seconds: 180, knot: [100],
     claim: 'a knot of swifts marking the lift, near enough to read as a flock, saying so' },
   { name: 'portrait', width: 390, height: 844, dsf: 2, touch: true, seconds: 10,
     claim: 'a phone held upright: the aircraft, the bar, and the leg panel, none of them clipped' },
@@ -133,6 +135,20 @@ const POSES = [
  * down onto the haze line is still a failure.
  */
 const KNOT_BAND = { aim: 0.28, min: 0.12, max: 0.42 };
+
+/**
+ * How tight the pocket has to be, as well as how big: a radius in metres and a count inside it.
+ *
+ * `Flock.mass` counts birds within the game's own knot radius (120 m), and a pocket spread through a
+ * sphere that size reaches the frame as scattered marks with clear sky between -- which is what this
+ * pose photographed under a caption calling it a knot. A knot that reads as one thing has a *core*,
+ * and the count is set from what the flock now actually holds: with `birds.js` recruiting to the
+ * biggest knot in sight and holding the knot's own middle, the afternoon keeps 22-36 birds within
+ * 120 m of a pocket and 11-17 within 40 m. Fourteen inside 40 m is therefore both tight enough to
+ * photograph as one object and something the day gives without the search being tuned to find it --
+ * at this figure the sweep stops in the first second rather than hunting for a special minute.
+ */
+const KNOT_CORE = { radius: 40, want: 14 };
 
 /**
  * How long the `edge` pose will fly looking for a column's edge, in seconds of day.
@@ -753,7 +769,7 @@ for (const pose of selected) {
 
   let knotSeen = null;
   if (Array.isArray(pose.knot)) {
-    knotSeen = await page.evaluate(([ranges, want, rig, band, daySeconds]) => {
+    knotSeen = await page.evaluate(([ranges, want, rig, band, daySeconds, core]) => {
       const cb = window.cloudbase;
       const w = cb.world;
       const STANDS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -825,6 +841,17 @@ for (const pose of selected) {
       // a stand still chooses is the cleanest foreground. Whether the flock is then *visible* is not
       // guessed at from a range any more -- it is measured on the painted frame, by taking the flock
       // away and counting the pixels, below.
+      // Birds inside a tight radius of the pocket's middle. The game's `mass` radius answers "is this
+      // bird part of this knot"; this answers "would a pilot 200 m away see one thing".
+      const coreOf = (mass) => {
+        const r2 = core.radius * core.radius;
+        let n = 1;
+        for (const o of w.flock.air) {
+          const dx = o.x - mass.x, dy = o.alt - mass.alt, dz = o.z - mass.z;
+          if (dx * dx + dy * dy + dz * dz < r2) n += 1;
+        }
+        return n;
+      };
       const standFor = (mass) => {
         let best = null;
         for (const range of ranges) {
@@ -839,7 +866,7 @@ for (const pose of selected) {
             if (nearestBird(eye) < NEAREST) continue;
             const here = { n: mass.n, knotX: mass.x, knotZ: mass.z, knotAlt: mass.alt,
               standX, standZ, alt, psi, range, under, open: nearestBird(eye),
-              clear: cloudClear(mass.x, mass.z) };
+              clear: cloudClear(mass.x, mass.z), core: mass.core };
             if (best === null || here.open > best.open) best = here;
           }
         }
@@ -875,13 +902,15 @@ for (const pose of selected) {
         for (const b of w.flock.air) {
           const mass = w.flock.mass(b);
           if (mass.n < 4) continue;
+          mass.core = coreOf(mass);
           const stand = standFor(mass);
           if (stand === null) continue;
           if (bestAny === null || stand.n > bestAny.n) bestAny = stand;
           if (mostOpen === null || stand.clear > mostOpen.clear) mostOpen = stand;
           if (stand.clear > 900) {
             if (bestOpen === null || stand.n > bestOpen.n) bestOpen = stand;
-            if (stand.n >= want && (bestKnot === null || stand.n > bestKnot.n)) bestKnot = stand;
+            if (stand.n >= want && stand.core >= core.want
+              && (bestKnot === null || stand.n > bestKnot.n)) bestKnot = stand;
           }
         }
         if (bestKnot !== null) break;
@@ -936,9 +965,10 @@ for (const pose of selected) {
         cb.settle(2);
         p = cb.project(best.knotX, best.knotAlt, best.knotZ);
       }
-      return { n: best.n, alt: best.knotAlt, clear: best.clear, range: best.range,
+      return { n: best.n, core: best.core, alt: best.knotAlt, clear: best.clear, range: best.range,
         open: best.open, shipAgl: g.agl, p, flown, vz: g.wAir, verts: cb.info().birdVerts };
-    }, [pose.knot, pose.knotMin ?? 12, framing(pose.width / pose.height), KNOT_BAND, AFTERNOON_SECONDS]);
+    }, [pose.knot, pose.knotMin ?? 12, framing(pose.width / pose.height), KNOT_BAND,
+      AFTERNOON_SECONDS, KNOT_CORE]);
   }
 
   // A control a player has to find is a control that has to be visible. The audio toggle is the
@@ -1089,7 +1119,9 @@ for (const pose of selected) {
       }
       // The other edge of the same claim. The tolerance this frame is compared with is derived from
       // how much of the picture the flock covers, so a flock in the foreground could otherwise excuse
-      // its own confetti; 3 per cent is what the knot at these stand-off ranges paints on a frame.
+      // its own confetti. The knot at 100 m paints 0.13 per cent; 3 per cent is what one bird at the
+      // 25 m the lens rule allows would cover, so this fails on a bird in the foreground and on nothing
+      // else.
       if (knotSeen.footprint > 0.03) {
         errors.push(`the flock paints ${(knotSeen.footprint * 100).toFixed(2)}% of this frame, over the`
           + ' 3% the pose allows -- birds are in the foreground rather than at a distance');
@@ -1098,7 +1130,8 @@ for (const pose of selected) {
         errors.push(`the ship is ${Math.round(knotSeen.shipAgl)} m above the ground it was placed on,`
           + ' under the 100 m that keeps a knot frame from being a picture of a hillside');
       }
-      console.log(`  knot of ${knotSeen.n} at ${Math.round(knotSeen.alt)} m, ${knotSeen.range} m out,`
+      console.log(`  knot of ${knotSeen.n} at ${Math.round(knotSeen.alt)} m, ${knotSeen.core} of them within `
+      + `${KNOT_CORE.radius} m, ${Math.round(knotSeen.range)} m out,`
         + ` ${Math.round(knotSeen.clear)} m from the nearest cloud,`
         + ` ${Math.round(knotSeen.open)} m of empty air in front of the lens,`
         + ` ship at ${Math.round(knotSeen.shipAgl)} m agl after looking`

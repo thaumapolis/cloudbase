@@ -77,24 +77,33 @@ export const CEILING = 2300;
 const FLOOR = 14;
 /** How close the ground has to be for two birds to count as working the same place. */
 const KNOT = 120;
+/** How fast a knot's pull on a searching bird falls away, in metres. See `lead`. */
+const LEAD_FAR = 900;
+/** How much of a circling bird's station is the knot's own middle, and how many neighbours make a
+ * knot worth joining. See `holdStation`. */
+const JOIN = 0.75;
+const JOIN_MIN = 5;
 /**
  * How far above the birds it is working with one will stay before it goes back down to them.
  *
- * This is the term that makes a knot a mass instead of a pillar, and it is worth saying plainly that
- * it is bought for legibility. Without it a flock over a column occupies the whole depth of the lift:
- * measured 322 m to 910 m in one mature sky, sixteen birds scattered down half a kilometre of blue,
- * which is what the model says and what a pilot at two kilometres resolves as a dusting of marks. A
- * bird asked to hold its place in the air *with the others* reads as a flock, which is the thing the
- * game points at, and the rule is deliberately weak: it needs five neighbours to mean anything, it
- * only trades the circle for a glide, and a glide in strong air still climbs.
+ * This trims the top off a knot, and it is worth saying plainly what it does not do: a knot in this
+ * model is a *column*, and `REJOIN` cannot make it a ball. Asked whether the afternoon ever offers a
+ * shallow one -- birds within 40 m of one another in plan, inside 40 m of height -- it never does, in
+ * forty minutes of a mature sky: the birds that share a column's middle are spread over 250-1100 m of
+ * height, because the lift itself is that deep and a bird can only lose height by leaving it. Pointing
+ * the ones above the mass out of the column to glide down did flatten them (150-223 m deep to
+ * 48-120 m) and cost the knots more than it bought (11-17 birds within 40 m down to 2-15), so that
+ * rule is not in this file. What a pilot sees over a deep thermal is a column of birds, and this one
+ * says so.
  */
 const REJOIN = 25;
 const REJOIN_MIN = 5;
 /** Foraging range from the roost. Beyond it the heading is turned back toward home. */
 const FORAGE = 7200;
-/** How far above the root line a held wing sits, in metres per metre of span. A swift carries its
- * wings in a shallow V even when it is not flapping; see `rise`. */
-const DIHEDRAL = 0.3;
+/** How far above the root line a held wing sits, in metres per metre of span: a V of about 24
+ * degrees, which is what a swift holds on purpose between beats. See `rise` for why this is the term
+ * that decides whether a distant bird is a mark or a hairline. */
+const DIHEDRAL = 0.45;
 /** Vertices per bird in `fill`: a body dart and two two-triangle wings. The renderer sizes its buffer
  * from `Flock.vertices`, so this number is stated once. */
 const VERTS_PER_BIRD = 15;
@@ -110,7 +119,8 @@ const HOMING = 0.6;
  * @typedef {{x: number, z: number, alt: number, heading: number, dir: number, ox: number,
  *   oz: number, spread: number, radius: number, bank: number, phase: number,
  *   mode: ('search'|'soar'), mx: number, mz: number, ms: number, w: number, dry: number,
- *   crowd: number, grounded: boolean, climb: number}} Bird
+ *   crowd: number, kx: number, kz: number, kalt: number,
+ *   grounded: boolean, climb: number}} Bird
  */
 
 export class Flock {
@@ -131,9 +141,17 @@ export class Flock {
     this.climbers = [];
     // Two hundred and ten: a modest flock for a colony of common swifts, and about the number that
     // makes a column read as a swarm at a kilometre rather than as a speck.
+    //
+    // The ring is 300-3400 m rather than the 400-4600 m this started at, and the reason is the knot.
+    // A colony scattered over 4.6 km finds lift everywhere and holds it nowhere: with the wide ring the
+    // day's busiest pocket kept 12 birds within 120 m and 4 within 60, and with the narrow one it keeps
+    // 22-36 within 120 m and 11-17 within 40, which is the difference between a knot and a dusting.
+    // What it costs is reach -- measured over a working afternoon the flock now works a median 1.5-1.9
+    // km from the airfield, p90 2.7-3.0 km, so the birds are the instrument of the start, the finish,
+    // and the first two kilometres out, and not of the middle of a 10 km leg.
     for (let i = 0; i < 210; i += 1) {
       const a = rng() * Math.PI * 2;
-      const r = 400 + rng() * 4200;
+      const r = 300 + rng() * 3100;
       const x = FIELD.x + Math.cos(a) * r;
       const z = FIELD.z + Math.sin(a) * r;
       this.birds.push({
@@ -167,8 +185,9 @@ export class Flock {
         mx: x, mz: z, ms: 0,
         w: 0,
         dry: 0,
-        // Bodies within `KNOT` of this one, filled by `step` for the whole flock at once.
-        crowd: 0,
+        // Bodies within `KNOT` of this one, and the sum of their positions, all filled by the one
+        // symmetric pass in `step` so that `crowded` and `mass` are free to ask. See `mass`.
+        crowd: 0, kx: 0, kz: 0, kalt: 0,
         grounded: false,
         climb: 0,
       });
@@ -210,7 +229,9 @@ export class Flock {
     // per-bird loop instead is 210 flock-wide searches a step: measured at 1.09 ms a step on a desktop
     // core, which is 6 per cent of the frame, and three or four times that on a phone. Squared
     // distance, because a comparison never needs the root.
-    for (const o of this.air) o.crowd = 0;
+    for (const o of this.air) {
+      o.crowd = 0; o.kx = 0; o.kz = 0; o.kalt = 0;
+    }
     for (let i = 0; i < this.air.length; i += 1) {
       const a = this.air[i];
       for (let j = i + 1; j < this.air.length; j += 1) {
@@ -221,6 +242,8 @@ export class Flock {
         if (dx * dx + dy * dy + dz * dz < KNOT * KNOT) {
           a.crowd += 1;
           b.crowd += 1;
+          a.kx += b.x; a.kz += b.z; a.kalt += b.alt;
+          b.kx += a.x; b.kz += a.z; b.kalt += a.alt;
         }
       }
     }
@@ -230,7 +253,7 @@ export class Flock {
       if (b.grounded) {
         // Take off when a neighbour in sight is climbing. The flock's discovery is the colony's
         // discovery, which is the same information the player has while watching them.
-        if (this.nearestClimber(b, 2600) !== null) {
+        if (this.lead(b, 2600) !== null) {
           b.grounded = false;
           b.mode = 'search';
           b.alt = ground + 4;
@@ -284,7 +307,7 @@ export class Flock {
       // The track this bird wants over the ground, then the heading that makes good on it.
       let track = soaring ? this.holdStation(b) : [Math.cos(b.heading), Math.sin(b.heading)];
       if (!soaring) {
-        const lead = this.nearestClimber(b);
+        const lead = this.lead(b);
         if (lead !== null) {
           // Fly to the place the neighbour is working, not to the neighbour. A bird watching another
           // bird learns where the lift is, which is a different -- and far more useful -- thing than
@@ -364,11 +387,19 @@ export class Flock {
    *
    * So the remembered best is the centre, the wanted track is the tangent of the bird's own ring, and
    * any distance past the ring is answered by flying back across it.
+   *
+   * With a knot overhead, the centre moves to where the *knot* is, blended `JOIN` of the way from
+   * this bird's own memory. Without that the birds in one column circle their own remembered spots --
+   * which differ by as much as the birds do -- and the knot is a loose scatter around a hundred metres
+   * of remembered air. A swift arriving at a flock that is already working a column joins the flock,
+   * and the memory stays in the blend so the knot keeps its hold on the lift rather than chasing its
+   * own middle out of the sky.
    */
   /** @param {Bird} b @returns {number[]} the wanted track over the ground, unit length */
   holdStation(b) {
-    const dx = b.mx - b.x;
-    const dz = b.mz - b.z;
+    const mass = b.crowd >= JOIN_MIN ? this.mass(b) : null;
+    const dx = (mass === null ? b.mx : b.mx + (mass.x - b.mx) * JOIN) - b.x;
+    const dz = (mass === null ? b.mz : b.mz + (mass.z - b.mz) * JOIN) - b.z;
     const off = Math.hypot(dx, dz) || 1;
     const pull = Math.max(-0.5, Math.min(1.2, (off - b.radius) / b.radius));
     const tx = (-dz / off) * b.dir - (dx / off) * pull;
@@ -431,43 +462,45 @@ export class Flock {
   }
 
   /**
-   * The mass of birds around one of them: who is close in the air, and where that mass sits.
+   * The mass of birds around one of them: how many, and where that mass sits.
    *
    * `crowded` answers how many; this answers where, because the interface needs a place to point at
    * and the honest place is the middle of the knot rather than wherever one sampled bird happens to
-   * be at the instant. One pass over the flock, and `KNOT` is the same figure the pack-in rule uses.
+   * be at the instant. Read off the same symmetric pass that fills `crowd`, plus the bird itself, so
+   * the two are the same knot by construction and asking costs nothing. Before the first step the
+   * only bird in it is the one asked about, which is the honest answer for a flock that has never
+   * been asked where anybody is.
    */
   /** @param {Bird} b @returns {{n: number, x: number, z: number, alt: number}} */
   mass(b) {
-    const near = [b];
-    for (const o of this.air) {
-      if (o === b) continue;
-      const dx = o.x - b.x;
-      const dy = o.alt - b.alt;
-      const dz = o.z - b.z;
-      if (dx * dx + dy * dy + dz * dz < KNOT * KNOT) near.push(o);
-    }
-    let x = 0;
-    let z = 0;
-    let alt = 0;
-    for (const o of near) {
-      x += o.x;
-      z += o.z;
-      alt += o.alt;
-    }
-    const n = near.length;
-    return { n, x: x / n, z: z / n, alt: alt / n };
+    const n = b.crowd + 1;
+    return { n, x: (b.x + b.kx) / n, z: (b.z + b.kz) / n, alt: (b.alt + b.kalt) / n };
   }
 
-  /** The closest bird known to be gaining height, or null. Reads this step's climbers. */
+  /**
+   * The neighbour to fly to -- the biggest knot in sight, not the nearest bird that happens to be
+   * climbing. Reads this step's climbers.
+   *
+   * Local enhancement, an animal joining a feeding flock rather than a conspecific, is what a flock
+   * is for, and it was the term this file was missing: choosing the nearest climber spread 117
+   * soaring birds over about ten columns, so the busiest pocket in a mature afternoon held 12 birds
+   * within 120 m and 4 within 60 -- a dusting of marks, which is what the camera kept photographing
+   * under a caption calling it a knot. A knot is only an instrument if it is a mass.
+   *
+   * A knot's pull falls off over `LEAD_FAR`, so a bird still works the column next door rather than
+   * walking 2.5 km to the valley's biggest one: the whole flock arriving at one column would turn the
+   * map of the lift into a single arrow.
+   */
   /** @param {Bird} b @param {number} [reach] @returns {Bird|null} */
-  nearestClimber(b, reach = 2600) {
+  lead(b, reach = 2600) {
     let best = null;
-    let bestD = reach;
+    let bestScore = 0;
     for (const o of this.climbers) {
       if (o === b) continue;
       const d = Math.hypot(o.x - b.x, o.z - b.z);
-      if (d < bestD) { bestD = d; best = o; }
+      if (d >= reach) continue;
+      const score = (1 + o.crowd) / (1 + d / LEAD_FAR);
+      if (score > bestScore) { bestScore = score; best = o; }
     }
     return best;
   }
