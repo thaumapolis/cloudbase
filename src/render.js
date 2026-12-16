@@ -505,8 +505,28 @@ void main() {
   float oval = length(vec2(qr.x * 0.55, qr.y * 1.5) / 380.0);
   // Dry mixed-seed grass: pale, and with the blue taken out of it, mottled only by where the mower
   // went round. It is below the palest crop in the map, so it reads as flat rather than as a glare.
-  vec3 sward = vec3(0.520, 0.515, 0.408) * (0.93 + 0.14 * vnoise(P * 0.004 + 3.3));
-  col = mix(col, sward, (1.0 - smoothstep(0.80, 1.0, oval)) * 0.85);
+  //
+  // The mottle is at eighty metres now, not two hundred and fifty, because at the longer scale the
+  // patch carried a weather gradient inside it, and that is half of what made it read as fog.
+  vec3 sward = vec3(0.440, 0.435, 0.328) * (0.93 + 0.14 * vnoise(P * 0.012 + 3.3));
+  col = mix(col, sward, (1.0 - smoothstep(0.94, 1.0, oval)) * 0.85);
+  // The boundary, which is the whole of the difference between an airfield and the weather.
+  //
+  // Without it this was a soft-edged pale patch, and the frame measured 130 of 255 inside against
+  // 97 outside with the change spread over the outer fifth of the radius -- which is what a patch
+  // of fog looks like from 900 m, and is what a reader called it. Two attempts at the boundary
+  // were looked at and rejected: a hard edge with nothing on it turned the fog into a plate laid
+  // on the land, and a line width guessed from the ground footprint per pixel came out twenty
+  // metres thick, because oval is an ellipse metric and not a ground distance. fwidth(oval) asks
+  // the question that is actually wanted -- how wide is this line on the screen -- and is what the
+  // strip and the aiming circle above already do for the same reason.
+  //
+  // It lets go once the ring is about a sixth of the field wide. At that size a hedge is no longer
+  // a line, it is a dark blotch the size of the airfield, and the airfield is a few pixels anyway.
+  float perEdge = fwidth(oval) * 1.3;
+  col = mix(col, vec3(0.075, 0.145, 0.088),
+    (1.0 - smoothstep(perEdge * 0.5, perEdge * 1.8, abs(oval - 1.0)))
+      * (1.0 - smoothstep(0.05, 0.15, perEdge)) * 0.85);
   // Both of the airfield's lines -- the strip and the aiming circle -- are drawn a constant size on
   // the screen rather than a constant size on the ground, for two reasons. One is the usual one: a
   // line narrower than the pixel it lands in flickers as the aircraft moves. The other is what this
