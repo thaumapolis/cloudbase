@@ -86,6 +86,29 @@ for spec in "${tests[@]}"; do
 done
 echo "check: ${#tests[@]} behaviour tests pass"
 
+# --- the sky's half of the days the README promises ----------------------
+# `tools/pilot.mjs` (below, in the browser phase) answers "does a crew reading the panel fly this
+# day", which is the claim the README makes. That answer conflates two things, and when it comes
+# back negative there was no way to say which half had failed: the air, or the search.
+# `tools/corridor.mjs` answers the air's half without a browser, in about a second: it flies the
+# day's own course line, never leaves it, and turns the moment the variometer reads a metre a second
+# -- the cheapest crew a task can be priced against, because it wastes nothing on looking.
+#
+# Days 1 and 2 are gated, because those are the two the README says close. Day 3 is printed rather
+# than gated: its promise is the distance flown, so whether the line carries a crew home is a fact a
+# reader wants and not a contract the game breaks either way.
+for day in 1 2; do
+  if ! line="$(node tools/corridor.mjs --day "$day" --quiet 2>&1)"; then
+    echo "check: day $day's own course line no longer carries a crew that wastes nothing -- the air" >&2
+    echo "along the task is short of what the README's day $day claims, whatever the pilot then does:" >&2
+    printf '%s\n' "$line" >&2
+    exit 1
+  fi
+  echo "check: day $day's line carries a crew home on the sky alone -- $line"
+done
+line3="$(node tools/corridor.mjs --day 3 --quiet 2>&1 || true)"
+echo "check: day 3 is scored by distance, and its line reads -- $line3"
+
 if [ "$browser" -eq 1 ]; then
   # Every one of these is a thing that has silently produced a green run that looked at
   # nothing: an empty PLAYWRIGHT_ENTRY is read as a module id, and a tests/golden directory
