@@ -29,9 +29,21 @@ import { clamp } from './util.js';
 import { TRAIL_FLOATS, TRAIL_VERTS, trailPx } from './trail.js';
 
 
-/** Sky colours at the three places they matter. The terrain fogs into the second one. */
-const SKY_ZENITH = [0.09, 0.26, 0.47];
-const SKY_HORIZON = [0.74, 0.78, 0.82];
+/**
+ * Sky colours at the two places they matter: overhead, and in the band the terrain fogs into.
+ *
+ * Chosen by photographing eight pairs of these two colours at one frozen moment of one flight and
+ * looking at the tiles. The pair before this put the sky between two cumuli at 156 of 255 against
+ * the sunlit crown of one at 160 -- four levels, which is no separation at all, and is why a cloud
+ * line that the geometry draws beautifully still read as grey smudges. It is now 129 against 159:
+ * the piles stand off the sky, and the sky has a top and a floor.
+ *
+ * The horizon went the other way, from milky to cool, because the old one was bright enough that
+ * the far ground and the air above it were the same brightness -- a landscape with no horizon in
+ * it, only a colour that keeps going.
+ */
+const SKY_ZENITH = [0.045, 0.20, 0.45];
+const SKY_HORIZON = [0.62, 0.72, 0.80];
 
 // The airmass: one expression for what the sky looks like in a given direction, shared by the
 // shader that paints the sky and the shader that fades the far ground into it.
