@@ -1411,6 +1411,12 @@ function gliderMesh() {
   const WHITE = 0;
   const CANOPY = 1;
   const RED = 2;
+  // Two tints exist because of one frame: a banked wing seen near edge-on is all upper surface,
+  // all of it out of the sun, and one flat value across 15 m projects as a blade you cannot read as
+  // an aircraft. What breaks that is a line running *along* the wing rather than across it, which a
+  // real sailplane has anyway -- an aileron hinge, and a belly that is not the same colour as a deck.
+  const UNDERSIDE = 3;
+  const AILERON = 4;
 
   /**
    * @param {Vec3} a @param {Vec3} b @param {Vec3} c @param {Vec3} d four corners
@@ -1462,7 +1468,8 @@ function gliderMesh() {
     // The canopy is the front third of the deck, and it is the only dark thing on a white plane.
     const deck = a.x > -0.75 && a.x < 1.1 ? CANOPY : WHITE;
     quad([a.x, a.hi, -a.w], [b.x, b.hi, -b.w], [b.x, b.hi, b.w], [a.x, a.hi, a.w], deck, [0, 1, 0]);
-    quad([a.x, a.lo, -a.w], [b.x, b.lo, -a.w], [b.x, b.lo, a.w], [a.x, a.lo, a.w], WHITE, [0, -1, 0]);
+    quad([a.x, a.lo, -a.w], [b.x, b.lo, -a.w], [b.x, b.lo, a.w], [a.x, a.lo, a.w], UNDERSIDE,
+      [0, -1, 0]);
     quad([a.x, a.lo, -a.w], [b.x, b.lo, -a.w], [b.x, b.hi, -b.w], [a.x, a.hi, -a.w], WHITE, [0, 0, -1]);
     quad([a.x, a.lo, a.w], [b.x, b.lo, a.w], [b.x, b.hi, a.w], [a.x, a.hi, a.w], WHITE, [0, 0, 1]);
   }
@@ -1491,10 +1498,17 @@ function gliderMesh() {
       const az = a.z * side;
       const bz = b.z * side;
       const tint = i === WING.length - 2 ? RED : WHITE;
-      quad([a.le, a.y + a.t, az], [a.te, a.y + a.t, az], [b.te, b.y + b.t, bz], [b.le, b.y + b.t, bz],
+      // The upper surface is two-tone aft of 58 per cent of the chord, and the break runs the whole
+      // span. The hinge line is the longest thing on the wing that is not its own edge, so it is
+      // what survives a view that flattens the planform.
+      const ah = a.le + (a.te - a.le) * 0.58;
+      const bh = b.le + (b.te - b.le) * 0.58;
+      quad([a.le, a.y + a.t, az], [ah, a.y + a.t, az], [bh, b.y + b.t, bz], [b.le, b.y + b.t, bz],
         tint, [0, 1, 0]);
+      quad([ah, a.y + a.t, az], [a.te, a.y + a.t, az], [b.te, b.y + b.t, bz], [bh, b.y + b.t, bz],
+        tint === RED ? RED : AILERON, [0, 1, 0]);
       quad([a.le, a.y - a.t, az], [a.te, a.y - a.t, az], [b.te, b.y - b.t, bz], [b.le, b.y - b.t, bz],
-        WHITE, [0, -1, 0]);
+        UNDERSIDE, [0, -1, 0]);
       quad([a.le, a.y - a.t, az], [a.le, a.y + a.t, az], [b.le, b.y + b.t, bz], [b.le, b.y - b.t, bz],
         WHITE, [-1, 0, 0]);
       quad([a.te, a.y - a.t, az], [a.te, a.y + a.t, az], [b.te, b.y + b.t, bz], [b.te, b.y - b.t, bz],
@@ -1524,7 +1538,7 @@ function gliderMesh() {
       quad([a.le, a.y + a.t, az], [a.te, a.y + a.t, az], [b.te, b.y + b.t, bz], [b.le, b.y + b.t, bz],
         WHITE, [0, 1, 0]);
       quad([a.le, a.y - a.t, az], [a.te, a.y - a.t, az], [b.te, b.y - b.t, bz], [b.le, b.y - b.t, bz],
-        WHITE, [0, -1, 0]);
+        UNDERSIDE, [0, -1, 0]);
     }
   }
   for (const side of [-1, 1]) {
@@ -2249,7 +2263,8 @@ export function createRenderer(canvas, heightmap) {
     gl.uniform1f(mesh.u.uUnlit, 0);
     gl.uniform1f(mesh.u.uAlpha, 1);
     gl.uniform3fv(mesh.u.uTints, new Float32Array([
-      0.93, 0.93, 0.95, 0.16, 0.17, 0.2, 0.78, 0.30, 0.16, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0.93, 0.93, 0.95, 0.16, 0.17, 0.2, 0.78, 0.30, 0.16,
+      0.36, 0.40, 0.47, 0.62, 0.62, 0.66, 0, 0, 0,
     ]));
     gl.bindVertexArray(ship.vao);
     gl.drawArrays(gl.TRIANGLES, 0, ship.count);
