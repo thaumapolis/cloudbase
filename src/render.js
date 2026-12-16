@@ -42,6 +42,13 @@ import { TRAIL_FLOATS, TRAIL_VERTS, trailPx } from './trail.js';
  * the far ground and the air above it were the same brightness -- a landscape with no horizon in
  * it, only a colour that keeps going.
  */
+/**
+ * The backlit cumulus response: how much of the pile's own light is taken when the eye looks
+ * towards the sun, and how wide off the sun's ray that reaches. Chosen by photographing four
+ * candidates at one frozen instant -- see the BACKLIT term in FS_CLOUD for the measurement.
+ */
+const BACKLIGHT = 0.30;
+const BACK_POW = 4.0;
 const SKY_ZENITH = [0.045, 0.20, 0.45];
 const SKY_HORIZON = [0.62, 0.72, 0.80];
 
@@ -1047,6 +1054,18 @@ void main() {
   col += uSunTint * pow(1.0 - abs(dot(N, V)), 3.0) * pow(max(dot(N, uSun), 0.0), 1.6) * 0.22;
   // Forward scatter: look towards the sun through the thin top of a cloud and it glows.
   col += vec3(0.62, 0.55, 0.42) * pow(max(dot(ray, uSun), 0.0), 7.0) * (1.0 - wrap) * 0.20;
+  // BACKLIT. Turn towards the sun and the hemisphere of a pile this pixel shows is the one the sun
+  // is not on, so the body has to go DOWN as the air behind it goes up. This was found by holding
+  // everything still and moving only the clock -- sky.time = 1650, sky.step(0), step(0, true) -- same
+  // camera, same aircraft, all 43 piles), and reading a sunlit crown against the air beside it:
+  // 0.222 of separation at the launch hour, 0.035 at half past five. The cumulus is the instrument
+  // this game is flown with, and at 0.035 it has stopped being findable. Taking 0.30 at full phase
+  // puts that crown 0.345 BELOW the air behind it -- a silhouette with its modelling still inside it,
+  // which is what a backlit cumulus actually looks like. 0.45 and 0.60 were photographed against it
+  // and came out as rocks: the turret detail goes first. The lobe is wide on purpose, because
+  // "the shaded side is the side you see" is true a long way off the sun, not only inside its glare.
+  // What this is NOT: light travelling through the pile, which the honest limits still disclaim.
+  col *= 1.0 - ${BACKLIGHT.toFixed(2)} * pow(clamp(dot(ray, uSun), 0.0, 1.0), ${BACK_POW.toFixed(1)});
   // Airmass, and the end of a cloud.  Both fade into the sky that is actually behind this pixel
   // rather than into one flat haze colour: a thin cloud forty degrees up has to dissolve into blue,
   // or a sky full of evaporating cumulus comes out spotted with grey wads.
