@@ -183,6 +183,7 @@ uniform vec3 uZenith;
 uniform vec3 uHorizon;
 ${GLSL_AIR}
 uniform vec3 uWind;   // the wind the veil is stretched by: x, z, speed
+uniform vec3 uEye;    // m -- the veil is a place in the world, so it is measured from one
 uniform float uTime;
 uniform float uBlind;   // Sky.blindness at the eye -- see GLSL_BLIND
 ${GLSL_BLIND}
@@ -214,8 +215,19 @@ void main() {
   const float VEIL_H = 8000.0;      // m -- the ice layer rides well above the cumulus tops
   const float VEIL_CELL = 2600.0;   // m -- how wide a streak's parent eddy is
   vec2 wd = normalize(uWind.xy + vec2(1e-5));
-  vec2 p = (d.xz / max(d.y, 0.06)) * (VEIL_H / VEIL_CELL)
-         - wd * (uTime * uWind.z / VEIL_CELL);
+  // Where this ray meets the layer, in the world -- not merely which way it points. Taken from the
+  // direction alone -- d.xz / d.y -- the lattice is centred on the aircraft's own ray cone and travels
+  // with it like a rainbow: nothing in it ever slides past the nose, and a cirrus that is pinned to
+  // you that way reads as paint on a window. The eye is what makes 8 km of air stand still.
+  float fall = (VEIL_H - uEye.y) / max(d.y, 0.02);
+  vec2 p = (uEye.xz + d.xz * fall) / VEIL_CELL - wd * (uTime * uWind.z / VEIL_CELL);
+  // The same fall stretches that lattice without limit as the ray goes flat, and the rasteriser
+  // pays for it: at a few degrees of elevation a cell is a couple of pixels across, and a stretched
+  // cell aliases into a fan of hairlines over the whole sky -- an effect with an orientation of its
+  // own, which does not tilt with the horizon, and which is what a person means by saying the sky
+  // turns with the aircraft. fwidth is that quotient measured rather than argued, and the veil
+  // lets go of the sky where its cells fall under three pixels.
+  float sheet = 1.0 - smoothstep(0.28, 0.9, length(fwidth(p)));
   // Cross-wind the cells are a kilometre across and along it seven times that, which is what a
   // wind-stretched streak is. The wide threshold band is deliberate: a cirrus edge has no edge, and
   // the narrow one made every patch a hard scrape across the blue.
@@ -223,7 +235,8 @@ void main() {
   float veil = vnoise(q) * 0.6 + vnoise(q * 2.7 + 5.3) * 0.3 + vnoise(q * 6.1) * 0.1;
   veil = smoothstep(0.44, 0.92, veil)
        * smoothstep(0.035, 0.30, d.y)
-       * (0.30 + 0.70 * smoothstep(2.0, 7.0, uWind.z));
+       * (0.30 + 0.70 * smoothstep(2.0, 7.0, uWind.z))
+       * sheet;
   // Ice crystal scatters everything, so a veil is the same colour as the sky behind it and merely
   // lighter -- lifting the blue rather than mixing white into it keeps the patches aloof instead of
   // foggy, which is the difference between a high veil and weather closing over.
@@ -1724,8 +1737,13 @@ function ringIndices(hole) {
  *   time: number, sun: Vec3, sky: import('./sky.js').Sky,
  *   wind: {x: number, z: number}, flock: import('./birds.js').Flock,
  *   trail: import('./trail.js').Trail,
- *   glider: {x: number, y: number, z: number, heading: number, gamma: number, bank: number},
+ *   glider: Ship,
+ *   rival: Ship|null,
  *   markers?: Array<{x: number, y: number, z: number}>, blind: number}} Frame
+ *
+ * @typedef {{x: number, y: number, z: number, heading: number, gamma: number, bank: number}} Ship
+ *   one sailplane: where it is and how it is pointed. `rival` is the same shape because the renderer
+ *   has no business knowing which of the two it is painting -- the livery is the only difference.
  */
 
 /**
@@ -1743,7 +1761,7 @@ export function createRenderer(canvas, heightmap) {
 
   const sky = program(gl, VS_SKY, FS_SKY,
     ['uRight', 'uUp', 'uFwd', 'uTanX', 'uTanY', 'uSun', 'uZenith', 'uHorizon', 'uWind', 'uTime',
-      'uBlind']);
+      'uBlind', 'uEye']);
   const terrain = program(gl, VS_TERRAIN, FS_TERRAIN,
     ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uZenith',
       'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark', 'uBlind']);
@@ -1902,7 +1920,7 @@ export function createRenderer(canvas, heightmap) {
   const proj = new Float32Array(16);
   const model = new Float32Array(16);
 
-  let drawn = { clouds: 0, triangles: 0, birdVerts: 0, trailVerts: 0 };
+  let drawn = { clouds: 0, triangles: 0, birdVerts: 0, trailVerts: 0, ships: 0 };
 
   /**
    * @param {number} cssW @param {number} cssH the element's box in CSS pixels
@@ -1992,6 +2010,7 @@ export function createRenderer(canvas, heightmap) {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     drawn.clouds = 0;
     drawn.triangles = 0;
+    drawn.ships = 0;
 
     const eye = v.cam.eye;
     const aspect = w / h;
@@ -2035,6 +2054,7 @@ export function createRenderer(canvas, heightmap) {
     gl.uniform3f(sky.u.uWind, v.wind.x, v.wind.z, Math.hypot(v.wind.x, v.wind.z));
     gl.uniform1f(sky.u.uTime, v.time);
     gl.uniform1f(sky.u.uBlind, blind);
+    gl.uniform3f(sky.u.uEye, eye[0], eye[1], eye[2]);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     // --- terrain
@@ -2290,53 +2310,77 @@ export function createRenderer(canvas, heightmap) {
     }
     gl.bindVertexArray(null);
 
-    // --- the glider
-    const g = v.glider;
-    const cg = Math.cos(g.gamma);
-    const fwd = [cg * Math.cos(g.heading), Math.sin(g.gamma), cg * Math.sin(g.heading)];
-    // The mesh is stated as +x forward, +y up, +z right wing, and these three columns are that
-    // frame in the world. Right is forward x world-up, which puts +z over the right wing; up then
-    // comes out of right x forward. Getting either of those the other way round does not mirror
-    // the aircraft -- the determinant stays +1 -- it turns it through 180 degrees about its own
-    // axis, which is how a sailplane spent its whole life flying along with its canopy under the
-    // belly and its fin pointing at the ground. Only ever seen from directly astern, it looked
-    // like a line and nothing was wrong.
-    let rr = [-fwd[2], 0, fwd[0]];
-    const rn = Math.hypot(rr[0], rr[1], rr[2]) || 1;
-    rr = [rr[0] / rn, rr[1] / rn, rr[2] / rn];
-    const cb = Math.cos(g.bank);
-    const sb = Math.sin(g.bank);
-    const up0 = [rr[1] * fwd[2] - rr[2] * fwd[1], rr[2] * fwd[0] - rr[0] * fwd[2],
-      rr[0] * fwd[1] - rr[1] * fwd[0]];
-    // Roll the wing about the flight path: right wing down is positive bank.
-    const r2 = [rr[0] * cb - up0[0] * sb, rr[1] * cb - up0[1] * sb, rr[2] * cb - up0[2] * sb];
-    const u2 = [r2[1] * fwd[2] - r2[2] * fwd[1], r2[2] * fwd[0] - r2[0] * fwd[2], r2[0] * fwd[1] - r2[1] * fwd[0]];
-    model[0] = fwd[0]; model[1] = fwd[1]; model[2] = fwd[2]; model[3] = 0;
-    model[4] = u2[0]; model[5] = u2[1]; model[6] = u2[2]; model[7] = 0;
-    model[8] = r2[0]; model[9] = r2[1]; model[10] = r2[2]; model[11] = 0;
-    model[12] = g.x; model[13] = g.y; model[14] = g.z; model[15] = 1;
-    gl.useProgram(mesh.p);
-    gl.uniformMatrix4fv(mesh.u.uVP, false, vp);
-    gl.uniformMatrix4fv(mesh.u.uModel, false, model);
-    gl.uniform3fv(mesh.u.uSun, v.sun);
-    gl.uniform3f(mesh.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
-    const dship = Math.hypot(g.x - eye[0], g.y - eye[1], g.z - eye[2]);
-    gl.uniform1f(mesh.u.uFog, clamp(1 - Math.exp(-Math.pow(dship / 9500, 1.7)), 0, 1));
-    // The glider is 40 m away rather than at infinity, and 40 m is not nothing when the visibility
-    // is 90 m: contrast falls as exp(-range / CLOUD_VIS), so the wing you are flying stays readable
-    // a moment after the horizon has gone. That order -- sky first, then the wing -- is what
-    // training says a cloud entry feels like.
-    gl.uniform1f(mesh.u.uBlind, blind * Math.exp(-dship / CLOUD_VIS));
-    gl.uniform1f(mesh.u.uFadeH, 1e5);
-    gl.uniform1f(mesh.u.uUnlit, 0);
-    gl.uniform1f(mesh.u.uAlpha, 1);
-    gl.uniform3fv(mesh.u.uTints, new Float32Array([
+    // --- the gliders: yours, and the one flying the same course against you.
+    //
+    // One mesh and one program, drawn twice. That is the whole of the opponent's visual design --
+    // the same 15 m of wing, the same shading, the same fog, a different paint -- and it is drawn
+    // after the cloud pass, which writes depth, so a glider behind a cumulus is behind it. The
+    // livery is the only information: at 4 km a sailplane is a dozen pixels either way, and the
+    // one thing the frame has to answer without a panel is "is that mine".
+    /** Yours: a white sailplane, dark canopy, red wingtips. */
+    const SHIP_LIVERY = new Float32Array([
       0.93, 0.93, 0.95, 0.16, 0.17, 0.2, 0.78, 0.30, 0.16,
       0.36, 0.40, 0.47, 0.62, 0.62, 0.66, 0, 0, 0,
-    ]));
-    gl.bindVertexArray(ship.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, ship.count);
-    gl.bindVertexArray(null);
+    ]);
+    /** The other one: red hull, pale tips. Chosen against the sky it is seen in rather than
+     *  against the palette -- a white glider at 3 km is the colour of the horizon haze, and a red
+     *  one at 3 km is a mark on it. */
+    const RIVAL_LIVERY = new Float32Array([
+      0.66, 0.19, 0.15, 0.16, 0.17, 0.2, 0.90, 0.88, 0.82,
+      0.42, 0.13, 0.11, 0.55, 0.17, 0.14, 0, 0, 0,
+    ]);
+    /**
+     * @param {{x: number, y: number, z: number, heading: number, gamma: number, bank: number}} g
+     *   an aircraft, either of them @param {Float32Array} livery which paint it is wearing
+     * @returns {void}
+     */
+    const drawShip = (g, livery) => {
+      const cg = Math.cos(g.gamma);
+      const fwd = [cg * Math.cos(g.heading), Math.sin(g.gamma), cg * Math.sin(g.heading)];
+      // The mesh is stated as +x forward, +y up, +z right wing, and these three columns are that
+      // frame in the world. Right is forward x world-up, which puts +z over the right wing; up then
+      // comes out of right x forward. Getting either of those the other way round does not mirror
+      // the aircraft -- the determinant stays +1 -- it turns it through 180 degrees about its own
+      // axis, which is how a sailplane spent its whole life flying along with its canopy under the
+      // belly and its fin pointing at the ground. Only ever seen from directly astern, it looked
+      // like a line and nothing was wrong.
+      let rr = [-fwd[2], 0, fwd[0]];
+      const rn = Math.hypot(rr[0], rr[1], rr[2]) || 1;
+      rr = [rr[0] / rn, rr[1] / rn, rr[2] / rn];
+      const cb = Math.cos(g.bank);
+      const sb = Math.sin(g.bank);
+      const up0 = [rr[1] * fwd[2] - rr[2] * fwd[1], rr[2] * fwd[0] - rr[0] * fwd[2],
+        rr[0] * fwd[1] - rr[1] * fwd[0]];
+      // Roll the wing about the flight path: right wing down is positive bank.
+      const r2 = [rr[0] * cb - up0[0] * sb, rr[1] * cb - up0[1] * sb, rr[2] * cb - up0[2] * sb];
+      const u2 = [r2[1] * fwd[2] - r2[2] * fwd[1], r2[2] * fwd[0] - r2[0] * fwd[2], r2[0] * fwd[1] - r2[1] * fwd[0]];
+      model[0] = fwd[0]; model[1] = fwd[1]; model[2] = fwd[2]; model[3] = 0;
+      model[4] = u2[0]; model[5] = u2[1]; model[6] = u2[2]; model[7] = 0;
+      model[8] = r2[0]; model[9] = r2[1]; model[10] = r2[2]; model[11] = 0;
+      model[12] = g.x; model[13] = g.y; model[14] = g.z; model[15] = 1;
+      gl.useProgram(mesh.p);
+      gl.uniformMatrix4fv(mesh.u.uVP, false, vp);
+      gl.uniformMatrix4fv(mesh.u.uModel, false, model);
+      gl.uniform3fv(mesh.u.uSun, v.sun);
+      gl.uniform3f(mesh.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
+      const dship = Math.hypot(g.x - eye[0], g.y - eye[1], g.z - eye[2]);
+      gl.uniform1f(mesh.u.uFog, clamp(1 - Math.exp(-Math.pow(dship / 9500, 1.7)), 0, 1));
+      // The glider is 40 m away rather than at infinity, and 40 m is not nothing when the visibility
+      // is 90 m: contrast falls as exp(-range / CLOUD_VIS), so the wing you are flying stays readable
+      // a moment after the horizon has gone. That order -- sky first, then the wing -- is what
+      // training says a cloud entry feels like.
+      gl.uniform1f(mesh.u.uBlind, blind * Math.exp(-dship / CLOUD_VIS));
+      gl.uniform1f(mesh.u.uFadeH, 1e5);
+      gl.uniform1f(mesh.u.uUnlit, 0);
+      gl.uniform1f(mesh.u.uAlpha, 1);
+      gl.uniform3fv(mesh.u.uTints, livery);
+      gl.bindVertexArray(ship.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, ship.count);
+      gl.bindVertexArray(null);
+      drawn.ships += 1;
+    };
+    drawShip(v.glider, SHIP_LIVERY);
+    if (v.rival !== null) drawShip(v.rival, RIVAL_LIVERY);
 
     // Sample while the drawing buffer is still ours: a frame that is the wrong picture and a
     // frame that was never painted are different bugs, and a screenshot with DOM on top of it

@@ -69,6 +69,13 @@ const PATIENCE = 6;
  */
 const MEMORY = 40;
 const AIR_FORGET = 0.5;
+/**
+ * How often a cruising bird's silhouette is drawn mid-stroke, in beats per second, and how far the
+ * tips lift above the held V on the upstroke, in metres per metre of span. Both are drawn numbers,
+ * not the animal's: see the note where `phase` advances and the note in `fill`.
+ */
+const BEAT = 4.5;
+const STROKE = 0.6;
 /** The bank the silhouette is drawn at, clamped: no bird needs to look like a sailplane. */
 const BANK_MIN = 0.12;
 const BANK_MAX = 0.90;
@@ -363,7 +370,16 @@ export class Flock {
       }
       // Circling birds hold their wings out and are the still ones; a bird covering ground beats.
       // That is worth something to a pilot too: a bird that is not flapping is gaining height.
-      b.phase += (soaring ? 0.7 : 11) * dt * Math.PI * 2;
+      //
+      // The drawn beat is slower than the animal's. A common swift beats about eleven times a second
+      // and the game draws sixty frames a second: 0.58 rad of phase between one frame and the next is
+      // six samples of a cycle, which the eye reads as a flicker rather than a wing -- and every bird
+      // in the sky is doing it at once. `observed 2026-12-17`, from the operator: "bird animation looks
+      // like really odd flicker". `BEAT` is the rate the frame rate can carry, about thirteen frames to
+      // a stroke. What a pilot takes from a bird is *still or beating*, and that survives; the count
+      // does not. This is a second compromise with the eye next to the oversized silhouette at the top
+      // of this file, and it is said here rather than hidden in a constant.
+      b.phase += (soaring ? 0.7 : BEAT) * dt * Math.PI * 2;
 
       if (b.alt <= ground + FLOOR) {
         if (b.climb > 0) b.alt = ground + FLOOR;
@@ -564,7 +580,13 @@ export class Flock {
       };
       // 3 m across: see the note at the top of this file. The tips rise about the root line and the
       // outer panel moves further than the root, which is what a wing does.
-      const flap = Math.sin(b.phase) * (b.mode === 'soar' ? 0.06 : 0.55);
+      //
+      // The stroke is a half wave above the held V rather than a swing through it. At the old full
+      // swing the tip passed through the root line twice a beat, and the silhouette is a hairline
+      // exactly there -- so a beating bird spent part of every beat blinking out of the sky, which is
+      // the other half of the flicker. Held at `DIHEDRAL` at its lowest, the mark never vanishes; at
+      // `STROKE` at its highest it reads as a wing lifted. See the beat note in `step`.
+      const flap = (0.5 + 0.5 * Math.sin(b.phase)) * (b.mode === 'soar' ? 0.08 : STROKE);
       /**
        * How high a point sits, in metres, `ob` chord-fractions out from the root.
        *

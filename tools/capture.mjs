@@ -16,7 +16,7 @@ import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compareGolden, goldenFile, horizonStep, writeGolden } from './golden.mjs';
-import { fly, pilotBook } from './policy.mjs';
+import { fly, pilotBook } from '../src/pilot.js';
 import { TRAIL_INK, TRAIL_LIFT, TRAIL_SECONDS } from '../src/trail.js';
 import { AFTERNOON_SECONDS, BLIND_ENVELOPE } from '../src/sky.js';
 import { HORIZON_FRAC, framing } from '../src/cam.js';
@@ -34,7 +34,16 @@ const POSES = [
   { name: 'cruise', width: 1440, height: 900, seconds: 12,
     claim: 'hands-off cruise at the speed the polar says to fly' },
   { name: 'turn', width: 1440, height: 900, seconds: 10, stick: [0.35, 0],
-    claim: 'a hard turn, with the horizon tilted and the whole wing still in frame' },
+    claim: 'a hard turn, with the horizon level and the whole wing still in frame' },
+  // The race, photographed thirty-five seconds after the release: the other glider still 420 m ahead
+  // and 60 m right of the course line, and the sentence that tells the player what they are looking at
+  // still on screen (it is said at thirty seconds and lasts nine). The mechanism is
+  // checked elsewhere by being flown -- `tools/pilot.mjs` reports its gap on days 1 and 2, and
+  // `tests/framing.test.mjs` holds the release inside a portrait sweep -- and this is the frame that
+  // answers the question none of that can: was it *painted*. The renderer counts the sailplanes it
+  // submitted, and the projection says whether the one you are racing is inside the picture.
+  { name: 'rival', width: 1440, height: 900, seconds: 35, stick: [0, 0],
+    claim: 'the other glider on the same course, and the sentence that says what it is' },
   // The flock is the one readout of lift that works when there is no cloud, so one judged frame has
   // to hold a knot rather than a scatter. `knot` is the list of stand-off ranges, in metres, the
   // search may photograph from; the knot is looked for rather than timed, because knots come and go
@@ -115,7 +124,7 @@ const POSES = [
     claim: 'that column edge on a phone: strip, sentence and tone button, none over another' },
   // The variometer's memory, painted where it was read. Flown rather than staged for the same
   // reason `edge` is flown: the frame is a claim about what the day does to a pilot, and a marking
-  // placed by hand would be a picture of somebody's arithmetic. The pilot is `tools/policy.mjs`, the
+  // placed by hand would be a picture of somebody's arithmetic. The pilot is `src/pilot.js`, the
   // one that flies days 1 and 2 home with nothing but the panel, so the specks in this frame are the
   // record of a flight the game can actually be flown on -- drifting on the wind, as they please.
   { name: 'trail', width: 1440, height: 900, seconds: 0, flown: true,
@@ -454,8 +463,71 @@ for (const pose of selected) {
       errors.push(`the aircraft is out of shot: ${JSON.stringify({ centre: seen.centre,
         left: seen.left, right: seen.right, out: out.length })}`);
     }
+    // Which way the frame leans, measured off the horizon rather than off the aircraft.
+    //
+    // The frame does not roll, and the horizon it paints is the ruler for that promise: two points
+    // 24 km out at the eye's own altitude both lie in the horizon plane, so the line between them is
+    // the horizon as painted, whatever the ground is doing underneath.
+    //
+    // Asking it of the painted frame rather than of the camera is the point. This file banked the
+    // frame with the ship for weeks and had the roll's sign wrong for most of them -- turning the up
+    // axis about `[forward.z, 0, -forward.x]` leans it off the aircraft's *left* -- and nothing here
+    // noticed, because a roll tips the horizon and the wing by the same amount: every magnitude on
+    // file stayed inside its band while the sky turned with the aircraft. Requiring the painted
+    // horizon to be level is a check with teeth; requiring it to lean the way the law asked was not.
+    if (Math.abs(state.bank) >= 15) {
+      const lean = await page.evaluate(() => {
+        const cb = window.cloudbase;
+        const eye = cb.state().cam.eye;
+        const aspect = window.innerWidth / window.innerHeight;
+        const a = cb.project(eye[0] + 24000, eye[1], eye[2]);
+        const b = cb.project(eye[0], eye[1], eye[2] + 24000);
+        // Normalised device coordinates squash the horizontal by the aspect; undoing that turns the
+        // number into the angle a person sees, which is the one the law is about. And a line is not
+        // an arrow: the two points arrive in whichever order the eye happens to face, so the angle
+        // is folded, or a horizon leaning 20 degrees reports itself as one leaning 160.
+        let tilt = Math.atan2(b.y - a.y, (b.x - a.x) * aspect) * 180 / Math.PI;
+        if (tilt > 90) tilt -= 180;
+        if (tilt <= -90) tilt += 180;
+        return tilt;
+      });
+      if (Math.abs(lean) > 0.5) {
+        errors.push(`banked ${state.bank.toFixed(1)} degrees with the eye`
+          + ` ${state.cam.astern.toFixed(2)} of the way round, the painted horizon leans`
+          + ` ${lean.toFixed(1)} degrees: the frame is rolling with the aircraft, and the horizon is`
+          + ' the instrument the bank is meant to be read against');
+      } else {
+        console.log(`  horizon level (${lean.toFixed(2)} deg) through ${state.bank.toFixed(1)}`
+          + ` degrees of bank, eye ${state.cam.astern.toFixed(2)} round`);
+      }
+    }
     // The glide computer, in words. Day 1 opens with 946 m in hand for a leg that costs 385, and
     // the panel used to call that a shortfall of 561 m.
+    if (pose.name === 'rival') {
+      const rival = await page.evaluate(() => {
+        const cb = window.cloudbase;
+        const s = cb.state();
+        const n = cb.project(s.rival.x, s.rival.alt, s.rival.z);
+        return { ships: cb.info().ships, x: Number(n.x.toFixed(2)), y: Number(n.y.toFixed(2)),
+          range: Math.round(n.w), gap: Number(s.rival.gap.toFixed(0)),
+          words: document.getElementById('rival').textContent.trim() };
+      });
+      if (rival.ships !== 2) {
+        errors.push(`the frame submitted ${rival.ships} sailplanes: the other glider is in the model,`
+          + ' flown and scored, and not drawn');
+      }
+      if (!(Math.abs(rival.x) <= 1 && Math.abs(rival.y) <= 1 && rival.range > 0)) {
+        errors.push(`twenty seconds after the release the other glider is off the frame`
+          + ` (${rival.x}, ${rival.y}) at ${rival.range} m -- the one moment the race has to be seen`);
+      }
+      if (rival.range < 250 || rival.range > 700) {
+        errors.push(`the other glider is ${rival.range} m out at the release; the frame is posed to`
+          + ' hold it as an aircraft, which needs it inside a few hundred metres');
+      }
+      if (!/other glider/.test(rival.words)) {
+        errors.push(`the leg panel says "${rival.words}" where it should say who is in front`);
+      }
+    }
     if (pose.name === 'cruise' && !/to spare/.test(seen.panel)) {
       errors.push(`the opening surplus reads "${seen.panel}"`);
     }
@@ -631,7 +703,10 @@ for (const pose of selected) {
       const cb = window.cloudbase;
       const w = cb.world;
       cb.launch(day);
-      window.__pilot = new Function('state', `return (${src})(state, ${JSON.stringify(book)});`);
+      window.__pilotMemory = {};
+      window.__sky = [];
+      window.__pilot = new Function('state',
+        `return (${src})(state, ${JSON.stringify(book)}, window.__pilotMemory, window.__sky);`);
       let flown = 0;
       let s = cb.state();
       let best = 0;

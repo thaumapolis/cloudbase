@@ -25,7 +25,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { GLIDER } from '../src/glider.js';
-import { fly, pilotBook } from './policy.mjs';
+import { fly, pilotBook } from '../src/pilot.js';
 
 function arg(name, dflt) {
   const i = process.argv.indexOf(`--${name}`);
@@ -67,7 +67,12 @@ await page.goto(pathToFileURL(path.resolve(root, 'index.html')).href);
 await page.waitForFunction(() => window.cloudbase !== undefined, { timeout: 30000 });
 
 await page.evaluate(([src, book, dayIndex]) => {
-  window.__pilot = new Function('state', `return (${src})(state, ${JSON.stringify(book)});`);
+  // The memory is the harness's, not the policy's: this pilot is one of two in the page now, and
+  // the other one keeps its own. `window.__sky` is read at the moment of the call, which is what
+  // lets the loop below refresh it in place every LOOK ticks.
+  window.__pilotMemory = {};
+  window.__pilot = new Function('state',
+    `return (${src})(state, ${JSON.stringify(book)}, window.__pilotMemory, window.__sky);`);
   window.cloudbase.freeze();
   window.cloudbase.launch(dayIndex);      // the same call the Launch button makes
 }, [fly.toString(), pilotBook({ aspect: ASPECT, tick: TICK, sky: flyTheSky }), day - 1]);
@@ -133,7 +138,11 @@ while (flown < limit && (last === null || (!last.done && last.landed === null &&
           + `${String(Math.round(s.ias)).padStart(3)}/${String(Math.round(c.target)).padStart(3)} km/h `
           + `air ${s.vz >= 0 ? '+' : ''}${s.vz.toFixed(1)} net ${c.rate >= 0 ? '+' : ''}${c.rate.toFixed(2)} m/s `
           + `${c.mode.padEnd(4)} bank ${String(Math.round(s.bank)).padStart(3)} to ${s.mark}: `
-          + `${(s.markDistance / 1000).toFixed(1)} km`);
+          + `${(s.markDistance / 1000).toFixed(1)} km `
+          // The other glider, at the same tick: who is in front along the course, and what it is
+          // doing about it. It is flown inside the page by the same function this one drives.
+          + `| other ${s.rival === null ? 'n/a' : `${(Math.abs(s.rival.gap) / 1000).toFixed(1)} km `
+            + `${s.rival.gap > 0 ? 'behind' : 'ahead'} (${s.rival.mode})`}`);
       }
       if (diagnose && s.t >= window.__pilotDiag) {
         window.__pilotDiag += 60;
@@ -146,7 +155,7 @@ while (flown < limit && (last === null || (!last.done && last.landed === null &&
     }
     return { lines, done: s.taskDone, landed: s.landed, ended: s.ended, ticks,
       t: s.t, distance: s.distance, marks: s.taskIndex, bestClimb: s.bestClimb,
-      agl: s.agl, mark: s.mark, markDistance: s.markDistance };
+      agl: s.agl, mark: s.mark, markDistance: s.markDistance, rival: s.rival };
   }, [TICK, limit - flown, CHUNK, verbose, diagnose, flyTheSky]);
   chunk.lines.forEach((l) => console.log(l));
   flown += chunk.ticks;
@@ -166,7 +175,29 @@ const report = {
   lastMark: summary.mark,
   kmToGo: Number((summary.markDistance / 1000).toFixed(1)),
   aglOnStop: Math.round(summary.agl),
+  // The opponent, at the tick this flight ended. It is not the subject of the run, but it is in the
+  // page on every one of them now, and a race nobody reads the result of is a race nobody notices
+  // when it quietly stops happening.
+  rivalKm: summary.rival === null ? null : Number((summary.rival.distance / 1000).toFixed(1)),
+  rivalMarks: summary.rival === null ? null : summary.rival.marks,
+  rivalGapKm: summary.rival === null ? null : Number((summary.rival.gap / 1000).toFixed(1)),
+  rivalFinished: summary.rival === null ? null : summary.rival.finished,
+  rivalOut: summary.rival === null ? null : summary.rival.out,
 };
+// The one thing about the opponent that is not a matter of degree: it has to be flying. A rival
+// frozen at the release point, or never created, would leave every other number in this report
+// unchanged -- and the day would still close, because it was never the rival that flew it.
+if (summary.rival === null) {
+  console.error('pilot: there is no other glider in the page, so there is nobody racing and no '
+    + 'result to report. `launch` is what puts one there.');
+  process.exit(1);
+}
+if (!Number.isFinite(summary.rival.distance) || summary.rival.distance < 1000) {
+  console.error(`pilot: the other glider completed ${(summary.rival.distance / 1000).toFixed(1)} km `
+    + 'of the course in a whole afternoon flown beside it. It is in the page but it is not flying: '
+    + 'check `stepRival` and the tick it is given.');
+  process.exit(1);
+}
 console.log(JSON.stringify(report));
 if (errors.length > 0) console.error('PAGE ERRORS:\n' + errors.join('\n'));
 await browser.close();

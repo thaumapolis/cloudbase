@@ -1,23 +1,36 @@
 /*
- * policy.mjs -- one pilot, flown by two tools.
+ * pilot.js -- one pilot, flown by three: the two tools that measure this game, and the sailplane
+ * that flies it against you.
  *
  * `fly` reads the instruments a player is shown and writes the stick; it is the argument behind
- * every claim the README makes about the game being flyable with its own panel.  It lives here
- * rather than beside its runner because a second tool needs the identical pilot: `capture.mjs`
- * photographs a frame the game reaches by being flown, and a photograph of a hand-staged state
- * proves nothing about flyability.  Duplicating the policy would let those two claims drift.
+ * every claim the README makes about the game being flyable with its own panel.  It lives in `src/`
+ * rather than in `tools/` because the game itself now calls it: the opponent in `app.js` is this
+ * function and nothing else.  So a rival that beats you was beaten by a pilot that could only see
+ * what the panel shows you, which is the whole reason an opponent here is worth having -- a
+ * hand-tuned ghost aircraft would be a stopwatch with a fuselage.
+ *
+ * It is also the pilot `capture.mjs` photographs and `pilot.mjs` times, so the three cannot drift:
+ * a frame the game reaches by being flown, a day timed against a clock, and a race against another
+ * glider are all the same flying.
+ *
+ * What a pilot is given, and only that: its own memory (`mem`, which belongs to the caller and holds
+ * its smoothing and its last decision) and the clouds it looked up and saw (`seen`, in screen
+ * coordinates, refreshed when it looks).  Nothing about the world beside it, and nothing at all
+ * about anybody else's aircraft.
  *
  * The book is the pilot's tuning, and the aspect ratio is part of it: the only way to turn a
  * cumulus's position on the screen into a bearing is that viewport's own half-width in tangent
  * units, so a pose shot at 390 px and a run at 1280 px are steered by different books and the
- * same deterministic day.
+ * same deterministic day.  A pilot flying on instruments (`book.sky` false) has no screen, and
+ * `halfTan` goes unread.
  */
-import { GLIDER } from '../src/glider.js';
-import { LCL } from '../src/sky.js';
-import { framing } from '../src/cam.js';
+import { GLIDER } from './glider.js';
+import { LCL } from './sky.js';
+import { framing } from './cam.js';
 
 /**
- * The whole policy, as a function of the instruments and nothing else.  It is stringified into the page.
+ * The whole policy, as a function of the instruments and nothing else.  The tools stringify it into
+ * the page, so it calls nothing that lives outside this function.
  *
  * Two things it knows that are easy to get wrong, and were:
  *
@@ -28,17 +41,30 @@ import { framing } from '../src/cam.js';
  *   - The stick is a trim position, not a rate: airspeed goes as exp(-elevator * k).  Commanding a
  *     gain on the speed error winds the phugoid up instead of damping it.  Commanding the stick
  *     position that *holds* the target speed is exact, and one small derivative term keeps it quiet.
+ *
+ * @param {PilotState} state the instruments, in the units the panel prints them in
+ * @param {PilotBook} book the tuning
+ * @param {Record<string, any>} mem this pilot's own memory; empty on its first call, the caller's to keep
+ * @param {Sighting[]} seen the clouds on the screen, read only when the book says `sky`
+ * @returns {{mode: string, aileron: number, elevator: number, target: number, rate: number}}
  */
-export function fly(state, book) {
+export function fly(state, book, mem, seen) {
   // ISA density ratio, inline: the policy is stringified into the page, so it can call nothing that
   // lives in this file.  Same relation as `densityRatio` in src/glider.js.
+  /** @param {number} alt @returns {number} */
   const density = (alt) => (1 - 0.0065 * Math.max(alt, 0) / 288.15) ** 4.2561;
+  /** @param {number} a @returns {number} */
   const wrap = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+  /** @param {number} v @param {number} lo @param {number} hi @returns {number} */
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-  const p = window.__pilotMemory ?? (window.__pilotMemory = {
-    bank: 0, core: 0, lift: 0, mc: 0.5, rate: 0, agl: state.agl, ias: state.ias,
-    seek: 1, huntTime: 0, vSum: 0, vN: 0,
-  });
+  const p = mem;
+  if (p.seeded !== true) {
+    // Seeded from the instruments of its first look, because two of them are levels and not
+    // differences: a memory that started at zero would spend its first minute damping a sink that
+    // was never there. `seeded` is what says this pilot has looked at the sky before.
+    Object.assign(p, { seeded: true, bank: 0, core: 0, lift: 0, mc: 0.5, rate: 0,
+      agl: state.agl, ias: state.ias, seek: 1, huntTime: 0, vSum: 0, vN: 0 });
+  }
   const rel = wrap(state.markBearing);
 
   // --- reading the sky (--sky), in the units the screen offers -------------------------------
@@ -52,13 +78,13 @@ export function fly(state, book) {
   }
   p.px = state.x; p.pz = state.z;
   // Where the cumuli are: how far off the middle of the screen each one sits, and how far away.
-  // `window.__sky` is refreshed every LOOK ticks of flight, which is how often a pilot looks up.
+  // The caller refreshes `seen` every LOOK ticks of flight, which is how often a pilot looks up.
   // Nothing here is told where the lift is.
   let aim = null;
   if (book.sky) {
     const wSpeed = Math.max(Math.hypot(p.wx ?? 0, p.wz ?? 0), 0.5);
     let best = null;
-    for (const c of window.__sky ?? []) {
+    for (const c of seen) {
       // A band, not a radius: closer than the band is a cloud this aircraft is already under, and
       // letting it stay a target is what wove the first version from side to side. When it drops
       // behind the near edge the pilot takes the next one ahead, which is what cruising looks like.
@@ -188,7 +214,7 @@ export function fly(state, book) {
  *
  * @param {{aspect: number, tick: number, sky: boolean}} opts width/height of the viewport the
  *   pilot is looking through, seconds per stick decision, and whether it may read the sky
- * @returns {Record<string, number | boolean>} JSON on its way into the page
+ * @returns {PilotBook} one object, whether it is called across a boundary or straight from `app.js`
  */
 export function pilotBook({ aspect, tick, sky }) {
   return {

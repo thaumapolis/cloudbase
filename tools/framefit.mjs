@@ -22,7 +22,7 @@
  * angles the sailplane actually flies: a glide, level, and a climb.
  */
 import { perspective, lookAt, multiply } from '../src/mats.js';
-import { CAM_ROLL, SPAN, eyeOffset, framing } from '../src/cam.js';
+import { SPAN, eyeOffset, framing } from '../src/cam.js';
 
 const DEG = Math.PI / 180;
 const NEAR = 12;
@@ -33,8 +33,8 @@ const FAR = 90000;
  *
  * `lateral` is across the wings and `vertical` up the fin, both in the airframe's own coordinates,
  * which are built here the way `src/render.js` builds them: the flight path at `gammaDeg`, the wing
- * rolled about it by `bankDeg` with positive bank putting the right wing down. The frame then rolls
- * by CAM_ROLL of the bank, because that is what the camera does to the picture.
+ * rolled about it by `bankDeg` with positive bank putting the right wing down. The frame stays
+ * level with the world, because that is what `levelUp` in `src/cam.js` does to the picture.
  *
  * @param {number} aspect @param {number} bankDeg @param {number} astern 0 for the chase eye, 1 for
  *   the look-back eye @param {number} gammaDeg flight-path angle, up positive
@@ -58,7 +58,7 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   const view = new Float32Array(16);
   const vp = new Float32Array(16);
   perspective(proj, f.fovy, aspect, NEAR, FAR);
-  const up = rolledFor([dx / fl, dy / fl, dz / fl], bank * CAM_ROLL);
+  const up = levelFor([dx / fl, dy / fl, dz / fl]);
   lookAt(view, eye, aim, up);
   multiply(vp, proj, view);
   const cg = Math.cos(gamma);
@@ -86,8 +86,11 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
     };
   };
   const centre = project(0, 0);
-  const left = project(SPAN / 2, 0);
-  const right = project(-SPAN / 2, 0);
+  // `r2` is built from `forward x world-up`, which is the aircraft's right, so the positive lateral
+  // offset is the right tip. The names used to be the other way round, which no number here could
+  // notice -- span and reach are symmetric -- and only mattered to whoever read `graze` next.
+  const right = project(SPAN / 2, 0);
+  const left = project(-SPAN / 2, 0);
   // How high the eye sits above the wing's own plane, in degrees, at whichever tip is seen most
   // edge-on. Positive is the sunlit top surface; near zero the whole wing is a hairline; negative
   // means the frame is under the wing looking up at the belly. Both tips lie in the plane and divide
@@ -101,30 +104,60 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
       / (Math.hypot(d[0], d[1], d[2]) || 1);
     return Math.asin(Math.max(-1, Math.min(1, along))) * 180 / Math.PI;
   };
+  // How the frame itself leans, read off the horizon rather than off the basis that paints it:
+  // two points 24 km out at the eye's own altitude both lie in the horizon plane, so the line
+  // between them is the horizon as this basis would draw it. The frame does not roll, so this is
+  // 0 at every bank and for both cameras, and `tests/framing.test.mjs` holds that band. No
+  // magnitude above can make that check: a frame that rolls the world tips the horizon and the
+  // wing together, which is how a 20 degree lean survived here for a whole project.
+  const far = (wx, wy, wz) => {
+    const d = vp[3] * wx + vp[7] * wy + vp[11] * wz + vp[15];
+    return { x: (vp[0] * wx + vp[4] * wy + vp[8] * wz + vp[12]) / d,
+      y: (vp[1] * wx + vp[5] * wy + vp[9] * wz + vp[13]) / d };
+  };
+  const ha = far(eye[0] + 24000, eye[1], eye[2]);
+  const hb = far(eye[0], eye[1], eye[2] + 24000);
+  let lean = Math.atan2(hb.y - ha.y, (hb.x - ha.x) * aspect) * 180 / Math.PI;
+  if (lean > 90) lean -= 180;
+  if (lean <= -90) lean += 180;
   const [grazeRight, grazeLeft] = [grazeAt(SPAN / 2), grazeAt(-SPAN / 2)];
+  // (Both tips lie in the wing's plane, so this pair is about which one goes dark first, not which
+  //  one is named for it.)
   const graze = Math.abs(grazeRight) < Math.abs(grazeLeft) ? grazeRight : grazeLeft;
   // `span` is what the wing costs across the *width* of the picture, so the two axes have to be
   // put on one scale: a normalised dy is a fraction of the height, and the height is width/aspect.
   // A banked wing stands up in the frame, where measuring only dx would report it as vanished.
   const span = Math.hypot(left.x - right.x, (left.y - right.y) / aspect) / 2;
   const tip = (q) => Math.max(Math.abs(q.x), Math.abs(q.y));
-  return { rig: f, centre, left, right, span, graze, lift: o.lift,
+  // The wing's own line in the picture, which is what a player reads as bank against a level
+  // horizon. Signed like `bank`, so a basis that leaned the wrong way would show up here as a
+  // bigger angle rather than a smaller one.
+  let line = Math.atan2(right.y - left.y, right.x - left.x) * 180 / Math.PI;
+  // A line, not an arrow: fold into (-90, 90] so the look-back frame, which draws the right tip on
+  // the other side, reports a level wing as 0 rather than as 180.
+  if (line > 90) line -= 180;
+  if (line <= -90) line += 180;
+  return { rig: f, centre, left, right, span, graze, line, lean, lift: o.lift,
     reach: Math.max(tip(left), tip(right)) };
 }
 
-/** Kept local so the tool measures what `src/cam.js` says rather than importing its helper by
- *  accident: this is the same construction, and a drift between the two is the bug being watched. */
-function rolledFor(forward, roll) {
-  const r = [forward[2], 0, -forward[0]];
+/** The frame's up axis, squared with the line of sight: the same construction as `levelUp` in
+ *  `src/cam.js`, kept local on purpose so a drift between the two shows up as a wrong number
+ *  here rather than agreement by import.
+ *
+ *  A copy that is wrong the same way twice proves nothing, though, and this one was: it rolled
+ *  the frame off the aircraft's left for as long as the camera rolled it, and every number here
+ *  printed stayed inside its band while the wing drew past vertical. What holds it honest is the
+ *  horizon band in `tests/framing.test.mjs`, which is a measurement of the painted frame and not
+ *  an agreement between two copies. */
+function levelFor(forward) {
+  const r = [-forward[2], 0, forward[0]];
   const rl = Math.hypot(r[0], r[2]) || 1;
   r[0] /= rl;
   r[2] /= rl;
-  const u = [forward[1] * r[2] - forward[2] * r[1],
-    forward[2] * r[0] - forward[0] * r[2],
-    forward[0] * r[1] - forward[1] * r[0]];
-  const cc = Math.cos(roll);
-  const ss = Math.sin(roll);
-  return [u[0] * cc + r[0] * ss, u[1] * cc + r[1] * ss, u[2] * cc + r[2] * ss];
+  return [r[1] * forward[2] - r[2] * forward[1],
+    r[2] * forward[0] - r[0] * forward[2],
+    r[0] * forward[1] - r[1] * forward[0]];
 }
 
 const VIEWPORTS = [

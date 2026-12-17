@@ -8,8 +8,9 @@
  *
  * The camera is a chase camera that lags, because a glider's attitude is the information: you
  * read your bank against the horizon and your height against the ground, and a camera welded to
- * the cockpit would throw away both. It rolls with the wings at part scale -- enough that the
- * horizon tilts when you turn, not enough to make anyone ill.
+ * the cockpit would throw away both. The frame itself stays level with the world: rolling it
+ * turns the horizon and the wing by the same amount, so the bank shows either way and only the
+ * instrument gets worse. `levelUp` in `src/cam.js` holds the reasoning and the measurements.
  *
  * The caption line is not decoration. This is a game about an invisible fluid, and the honest way
  * to teach it is to say, in plain words, what the variometer has just told you.
@@ -21,13 +22,39 @@ import { Flock } from './birds.js';
 import { Glider, cruise, densityRatio, sink } from './glider.js';
 import { createRenderer } from './render.js';
 import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
+import { fly, pilotBook } from './pilot.js';
 import { clamp, rng, wrapAngle } from './util.js';
-import { CAM_ROLL, eyeOffset, framing, rolledUp } from './cam.js';
+import { SPAN, eyeOffset, framing, levelUp, wingView } from './cam.js';
 import { TREND, Trace, Trend } from './trend.js';
 import { Tone, toneHz } from './tone.js';
 import { Trail, trailStrength } from './trail.js';
 
 const SIM_DT = 1 / 60;
+/**
+ * How often the other pilot looks at its instruments and moves the stick: four times a second, the
+ * rate `tools/pilot.mjs` is timed with, so the opponent in the game and the pilot in the tool are
+ * flown on one clock. The policy's smoothing is written in units of this tick, which is why it is
+ * not asked to decide at 60 Hz: its readings would stop meaning what its constants think they mean.
+ */
+const RIVAL_TICK = 0.25;
+/**
+ * Where the other glider is released, relative to you: ahead along the line, and to the right of it.
+ *
+ * The release point is the one place the race can be *shown* rather than told, and the geometry is
+ * unkind. Side by side it sits 90 degrees off the nose, which no frame in this game reaches -- the
+ * widest view is a 93 degree sweep, and the chase camera looks forward -- so a glider released on
+ * the line beside you is a number on a panel for the first three minutes and nothing else. Ahead and
+ * to the right is the one direction that is both in the picture and not in the way of yours. The
+ * sideways figure is then held by the narrowest frame the game supports rather than by taste: a phone
+ * upright sees 33 degrees across, so the offset has to leave the rival inside about 17 degrees of the
+ * nose, and 60 m at 420 m out is 8 degrees -- half the portrait sweep, and a third of the way out on
+ * a monitor. Anything wider and the race is invisible to the half the players who hold their phones
+ * vertically, which `tests/framing.test.mjs` now holds. The head start is 16 seconds at cruise,
+ * which is what half a wingtip on the line is worth.
+ */
+const RIVAL_AHEAD = 420;
+/** See `RIVAL_AHEAD`. To the right, because the chase camera hangs to the left of the flight line. */
+const RIVAL_SIDE = 60;
 const DAY_SEED = 20261211;
 /** The sinking air between the columns, which is what the glide computer charges the leg with. */
 const AIR_SINK = -SUBSIDENCE;
@@ -109,6 +136,10 @@ export const world = {
   landed: null,
   /** @type {'landed'|'dark'|null} Why the flight that just finished ended. Null while one is in the air. */
   ended: null,
+  /** @type {Rival|null} The other sailplane, from the first step of the day. */
+  rival: null,
+  /** The same, for the sentence about the other glider: worth one telling per day. */
+  rivalSaid: false,
   /** Whether the model is held still, so a screenshot is a picture of one state. */
   frozen: false,
   stats: { bestClimb: 0, cloudsTouched: 0, distance: 0, time: 0 },
@@ -205,6 +236,19 @@ export function launch(day) {
   const ground = heightAt(height, start.x, start.z);
   const heading = Math.atan2(first.z - start.z, first.x - start.x);
   world.glider = new Glider(start.x, start.z, ground + 900, heading, 27, ground);
+  // The other glider: the same release a wingtip and a half ahead, the same course, and from the
+  // first step nothing but `pilot.js` at its own instruments. See the `Rival` shape in
+  // `types.d.ts` for what it carries and `stepRival` for how it is flown.
+  world.rival = {
+    glider: new Glider(start.x + Math.cos(heading) * RIVAL_AHEAD - Math.sin(heading) * RIVAL_SIDE,
+      start.z + Math.sin(heading) * RIVAL_AHEAD + Math.cos(heading) * RIVAL_SIDE,
+      ground + 900, heading, 27, ground),
+    task: { ...world.task, index: 1, done: false },
+    mem: {}, book: pilotBook({
+      aspect: window.innerWidth / Math.max(1, window.innerHeight), tick: RIVAL_TICK, sky: false }),
+    cmd: { aileron: 0, elevator: 0 }, mode: 'leg', since: 0,
+    expect: 1.6, recentLift: 0, finished: null, out: null,
+  };
   world.time = 0;
   darkWarned = false;
   world.flying = true;
@@ -217,6 +261,7 @@ export function launch(day) {
   world.turnTrapSaid = null;
   world.birdsSaid = false;
   world.trailSaid = false;
+  world.rivalSaid = false;
   world.trend.reset();
   world.trace.reset();
   world.trail.reset();
@@ -232,10 +277,10 @@ export function launch(day) {
 // --- camera -------------------------------------------------------------
 // The rig -- how far back, how far to the side, where the camera aims -- is `cam.js`'s, because it
 // is solved from the shape of the viewport rather than chosen, and `src/cam.js` carries the
-// derivation. What lives here is the lag: the eye chases the heading, and the frame chases the
-// bank.
+// derivation. What lives here is the lag: the eye chases the heading. The frame does not chase the
+// bank -- it stays level with the world, which is what keeps the horizon worth reading against.
 const cam = {
-  x: 0, y: 0, z: 0, cx: 0, cy: 0, cz: 0, psi: 0, roll: 0, ready: false, aspect: 16 / 9,
+  x: 0, y: 0, z: 0, cx: 0, cy: 0, cz: 0, psi: 0, ready: false, aspect: 16 / 9,
   /** Where the player has asked for the eye: 0 behind the ship, 1 ahead of it. */
   asternWant: 0,
   /** How far the eye has actually swung, 0 to 1. Blended rather than switched because the way round
@@ -271,7 +316,6 @@ function camInit() {
   cam.x = a[0];
   cam.y = a[1];
   cam.z = a[2];
-  cam.roll = 0;
   cam.ready = true;
 }
 
@@ -296,10 +340,6 @@ function camStep(dt) {
   cam.z += (a[2] - cam.z) * k;
   const groundBelow = heightAt(need(world.height, 'ground'), cam.x, cam.z);
   if (cam.y < groundBelow + 4) cam.y = groundBelow + 4;
-  // The frame banks with the ship, strongly. A sailplane's whole instrument is the horizon, and
-  // a camera that refuses to roll makes a 45 degree thermal turn look like a level one -- and
-  // leaves the wing edge-on, which is the one angle at which a wing disappears.
-  cam.roll += (g.bank * CAM_ROLL - cam.roll) * (1 - Math.exp(-2.0 * dt));
 }
 
 /** @returns {{eye: Vec3, center: Vec3, up: Vec3, fovy: number}} */
@@ -324,7 +364,7 @@ function camView() {
   const fl = Math.hypot(dx, dy, dz) || 1;
   return {
     eye: [cam.x, cam.y, cam.z], center: [cx, cy, cz],
-    up: rolledUp([dx / fl, dy / fl, dz / fl], cam.roll), fovy: rig.fovy,
+    up: levelUp([dx / fl, dy / fl, dz / fl]), fovy: rig.fovy,
   };
 }
 
@@ -343,6 +383,7 @@ function step(dt) {
   const stick = world.handsOff ? NO_STICK : stickNow();
   const ground = heightAt(world.height, g.x, g.z);
   g.step(stick, dt, world.sky, ground);
+  stepRival(dt);
   world.time += dt;
   world.stats.time = world.time;
 
@@ -362,6 +403,17 @@ function step(dt) {
     }
   }
 
+  // The other glider is the only moving thing in the frame that is not weather, and in the first
+  // seconds the eye is on the instruments, so it can be flown past entirely. Said once, after the
+  // opening sentence and the swifts have had their turn, and only while it is close enough that the
+  // player is looking at the same piece of sky.
+  if (!world.rivalSaid && world.time > 30 && world.rival !== null
+    && world.rival.glider.landed === null
+    && Math.hypot(world.rival.glider.x - g.x, world.rival.glider.z - g.z) < 1500) {
+    world.rivalSaid = true;
+    say(`The other glider is flying the same course as you, on the same instruments and nothing`
+      + ` else. Where it climbs, the air is rising. The line on the right says who is in front.`, 9);
+  }
   const w = g.wAir;
   // Fed every physics step, from the same number the panel prints: the trend is not a second
   // instrument with its own idea of what the air is doing.
@@ -488,6 +540,13 @@ function endFlight(reason) {
   const done = world.task.done && reason === 'landed';
   // Only the branch that has a landing reads one, so the dark ending needs none invented for it.
   const soft = landed !== null && landed.soft;
+  // The margin is only worth a sentence when it crossed the line too: against a glider that is
+  // still flying, or in a field short of the first turn, "you were faster by" would be a number
+  // about two different questions.
+  const margin = done && world.rival !== null && world.rival.finished !== null
+    ? `, ${formatTime(Math.abs(world.time - world.rival.finished))} `
+      + `${world.time < world.rival.finished ? 'ahead of' : 'behind'} the other glider`
+    : '';
   dom.overKicker.textContent = reason === 'dark' ? 'The light has gone'
     : done ? 'Task complete' : (soft ? 'Outlanded' : 'Arrived heavily');
   dom.overTitle.textContent = reason === 'dark'
@@ -497,7 +556,7 @@ function endFlight(reason) {
   /** @param {number} m @returns {string} */
   const km = (m) => `${(m / 1000).toFixed(1)} km`;
   dom.overLine.textContent = done
-    ? `${world.task.name} in ${formatTime(world.time)}, at an average of ${(world.stats.distance / 1000 / (world.time / 3600)).toFixed(0)} km/h.`
+    ? `${world.task.name} in ${formatTime(world.time)}, at an average of ${(world.stats.distance / 1000 / (world.time / 3600)).toFixed(0)} km/h${margin}.`
     : reason === 'dark'
       ? `You flew ${km(world.stats.distance)} of the ${km(taskLength(world.task))} ${world.task.name}. `
         + `The lift died at ${clockTime(SUNSET_HOUR)}: the tall clouds were the ones still being fed, `
@@ -509,6 +568,7 @@ function endFlight(reason) {
   addScore('Best climb', `${world.stats.bestClimb.toFixed(1)} m/s`);
   addScore('Airborne', formatTime(world.time));
   if (done) addScore('Average speed', `${(world.stats.distance / 1000 / (world.time / 3600)).toFixed(1)} km/h`);
+  addScore('The other glider', rivalScore());
   dom.cards.hidden = false;
   showCard('over');
 }
@@ -541,16 +601,25 @@ function formatTime(s) {
 /**
  * What the right-hand panel says about this leg, in the units it prints them in.
  *
- * One derivation, two consumers: the panel draws these three numbers and `state()` hands the same
- * three to anything flying the game from outside. A pilot that re-derived the speed-to-fly or the
- * bearing could disagree with the screen -- and a flight it completes would prove nothing about the
- * game a person plays. `flySpeed` is km/h like the dial; `markBearing` is radians, positive right.
+ * One derivation, three consumers: the panel draws these three numbers, `state()` hands the same
+ * three to anything flying the game from outside, and `stepRival` hands its own three to the
+ * opponent. A pilot that re-derived the speed-to-fly or the bearing could disagree with the screen
+ * -- and a flight it completes would prove nothing about the game a person plays. `flySpeed` is
+ * km/h like the dial; `markBearing` is radians, positive right.
+ *
+ * The third argument is why this takes an aircraft rather than reading one: the number a glide
+ * computer asks for -- what climbing is going to cost you here, today -- comes from the lift that
+ * aircraft has met. The opponent is given its own, so neither cockpit is handed the other's
+ * afternoon, and the day is not obliged to treat the two gliders as one pilot in two places.
  */
-/** @returns {{flySpeed: number, markBearing: number, need: number}} */
-function instruments() {
-  const g = need(world.glider, 'flight');
-  const mark = activeMark(need(world.task, 'task'));
-  const crs = cruise(AIR_SINK, headwindTo(g, mark), world.expectedClimb);
+/**
+ * @param {import('./glider.js').Glider} g @param {Task} task
+ * @param {number} expect the climb this aircraft's glide computer is asking for, m/s
+ * @returns {{flySpeed: number, markBearing: number, need: number}}
+ */
+function instruments(g, task, expect) {
+  const mark = activeMark(task);
+  const crs = cruise(AIR_SINK, headwindTo(g, mark), expect);
   return {
     // The polar is solved in true airspeed and the dial reads indicated, so the number the panel
     // prints has to be converted or it disagrees with the gauge sitting next to it -- 4 % off the
@@ -559,6 +628,108 @@ function instruments() {
     markBearing: Math.atan2(mark.z - g.z, mark.x - g.x) - g.heading,
     need: heightNeeded(g, mark, heightAt(need(world.height, 'ground'), mark.x, mark.z), crs),
   };
+}
+
+/**
+ * The instruments one pilot flies by, for whichever aircraft is flying.
+ *
+ * The player's `state()` and the opponent's steering are both built here, which is the whole reason
+ * the opponent is a fair one: it cannot be handed a number the panel does not show, so a day it
+ * beats you on is a day you could have flown off the readout in front of you. The units are the
+ * panel's -- `ias` in km/h like the dial, `tas` in m/s like the polar, `bank` in degrees.
+ *
+ * @param {import('./glider.js').Glider} g @param {Task} task @param {number} expect
+ * @returns {PilotState}
+ */
+function legState(g, task, expect) {
+  return {
+    x: g.x, z: g.z, alt: g.alt, agl: g.agl, ias: g.ias * 3.6, tas: g.v,
+    vz: g.wAir, bank: g.bankDeg, heading: g.heading,
+    ...instruments(g, task, expect),
+  };
+}
+
+/**
+ * Fly the other sailplane for one step of the model.
+ *
+ * It is handed `legState` and nothing else: its own altimeter, its own variometer, its own glide
+ * computer, the bearing to the next mark of the course it is flying. It is not told where the lift
+ * is, where you are, or what you have found -- and it does not need to be told that the day is a
+ * simulation, because the same function reading the same numbers out of a tool closes days 1 and 2.
+ *
+ * The stick is decided four times a second and held in between (`RIVAL_TICK`), for the reason the
+ * tools give it: the policy's smoothing is written in ticks, and a pilot asked to read at 60 Hz
+ * would be smoothing something its constants do not describe.
+ *
+ * @param {number} dt @returns {void}
+ */
+function stepRival(dt) {
+  const r = world.rival;
+  if (r === null || r.out !== null) return;
+  const rg = r.glider;
+  if (rg.landed !== null) {
+    // Down, and it stays down. The afternoon goes on around it: what it flew is the number the panel
+    // and the write-up read, and a glider in a field has no more decisions to make.
+    r.out = world.time;
+    return;
+  }
+  r.since += dt;
+  if (r.since >= RIVAL_TICK) {
+    r.since -= RIVAL_TICK;
+    const cmd = fly(legState(rg, r.task, r.expect), r.book, r.mem, []);
+    r.cmd = { aileron: cmd.aileron, elevator: cmd.elevator };
+    r.mode = cmd.mode;
+  }
+  const ground = heightAt(need(world.height, 'ground'), rg.x, rg.z);
+  rg.step(r.cmd, dt, need(world.sky, 'air'), ground);
+  // Its glide computer is fed by the air it has met, on the same rule as the player's bar, so the
+  // two aircraft are competing and not sharing.
+  r.recentLift = Math.max(r.recentLift * (1 - dt / 25), rg.wAir);
+  r.expect = Math.max(0.6, Math.min(3.2, 0.35 + 0.75 * r.recentLift));
+  const hit = advance(r.task, rg.x, rg.z);
+  if (hit !== null && hit.kind === 'goal') r.finished = world.time;
+}
+
+/**
+ * The race as the panel says it: how much of the course each glider has completed, which is the one
+ * comparison two aircraft on different legs can survive. Positive is you in front.
+ *
+ * It is deliberately not the distance between the two gliders. Half a kilometre apart on opposite
+ * sides of a triangle is not a level race, and what a pilot is asking is who has more of the day
+ * behind them -- which is also what the score at the end is made of.
+ *
+ * @returns {{gap: number, words: string}}
+ */
+function race() {
+  const g = need(world.glider, 'flight');
+  const r = world.rival;
+  const gap = completedDistance(need(world.task, 'task'), g.x, g.z)
+    - (r === null ? 0 : completedDistance(r.task, r.glider.x, r.glider.z));
+  if (r === null) return { gap, words: 'other glider —' };
+  if (r.out !== null) {
+    return { gap, words: `other glider down after `
+      + `${(completedDistance(r.task, r.glider.x, r.glider.z) / 1000).toFixed(1)} km` };
+  }
+  if (Math.abs(gap) < 250) return { gap, words: 'other glider level with you' };
+  return { gap, words: `other glider ${(Math.abs(gap) / 1000).toFixed(1)} km `
+    + `${gap > 0 ? 'behind' : 'ahead'}` };
+}
+
+/**
+ * What the other glider did, for the write-up, read at the moment your own day was written. If it is
+ * still up, that is what it says: landing does not stop the afternoon for anybody else.
+ *
+ * @returns {string}
+ */
+function rivalScore() {
+  const r = world.rival;
+  if (r === null) return '—';
+  if (r.finished !== null) return `home in ${formatTime(r.finished)}`;
+  if (r.out !== null) {
+    return `down after ${(completedDistance(r.task, r.glider.x, r.glider.z) / 1000).toFixed(1)} km`;
+  }
+  const { gap } = race();
+  return `still up, ${(Math.abs(gap) / 1000).toFixed(1)} km ${gap > 0 ? 'behind' : 'ahead'}`;
 }
 
 /**
@@ -703,7 +874,7 @@ function hud() {
   dom.hint.textContent = world.blind > 0.5 ? HINT.cloud : HINT.fly;
   const mark = activeMark(world.task);
   const d = distanceTo(g.x, g.z, mark);
-  const { flySpeed, markBearing, need } = instruments();
+  const { flySpeed, markBearing, need } = instruments(g, world.task, world.expectedClimb);
 
   dom.alt.textContent = String(Math.max(0, Math.round(g.agl)));
   dom.spd.textContent = String(Math.round(g.ias * 3.6));
@@ -737,6 +908,11 @@ function hud() {
     : `${Math.round(-need)} m to spare`;
   dom.need.style.color = need > 0 ? '#ff9a72' : 'var(--cream)';
   dom.stf.textContent = `fly ${Math.round(flySpeed)}`;
+  // Where the other glider is. The one number in the panel that is not about the air or the
+  // aircraft: it is the reason to want the leg flown well, and it is measured along the course
+  // rather than through the air, because two gliders on different legs are not near each other in
+  // any sense a race cares about.
+  dom.rival.textContent = race().words;
   // Which way the air is moving, at the height the aircraft is at. The opening card's rule -- aim
   // under a cloud's upwind edge -- cannot be carried out without this, and the rule has a boundary
   // the player cannot see, which is the condensation level itself: a fed cloud is pinned to its
@@ -974,6 +1150,12 @@ function renderFrame() {
     flock: world.flock,
     trail: world.trail,
     glider: { x: g.x, y: g.alt, z: g.z, heading: g.heading, gamma: g.gamma, bank: g.bank },
+    // The other sailplane, in the same shape: it is the same mesh, and the renderer should not have
+    // to know which of the two it is looking at.
+    rival: world.rival === null ? null
+      : { x: world.rival.glider.x, y: world.rival.glider.alt, z: world.rival.glider.z,
+        heading: world.rival.glider.heading, gamma: world.rival.glider.gamma,
+        bank: world.rival.glider.bank },
     markers,
     blind,
   });
@@ -1018,6 +1200,7 @@ function main() {
   }
   for (const k of ['0', '1', '2', 'over']) dom[`card${k}`] = id(`card-${k}`);
   dom.stf = id('stf');
+  dom.rival = id('rival');
   dom.windArrow = id('windArrow');
   dom.windText = id('windText');
   dom.light = id('light');
@@ -1187,22 +1370,39 @@ const harness = {
    * Where the aircraft itself landed on the screen, in device coordinates.
    *
    * `tools/framefit.mjs` proves the rig fits on a given viewport; this proves the camera that is
-   * actually flying does, lag and roll included. A screenshot of a subject that is off the edge is
+   * actually flying does, heading lag included. A screenshot of a subject that is off the edge is
    * a wasted picture, and every number in the readout can be correct while that happens.
    */
   shipFrame() {
     renderFrame();
     const g = need(world.glider, 'flight');
     const view = need(renderer, 'renderer');
-    // The mesh is built with +z over the right wing, and the frame's left is [sin, 0, -cos].
-    const lx = Math.sin(g.heading) * 7.5;
-    const lz = -Math.cos(g.heading) * 7.5;
-    /** @param {number} dx @param {number} dz */
-    const at = (dx, dz) => {
-      const n = view.project(g.x + dx, g.alt, g.z + dz);
+    /** @param {number} dx @param {number} dy @param {number} dz */
+    const at = (dx, dy, dz) => {
+      const n = view.project(g.x + dx, g.alt + dy, g.z + dz);
       return { x: Number(n.x.toFixed(3)), y: Number(n.y.toFixed(3)) };
     };
-    return { centre: at(0, 0), left: at(lx, lz), right: at(-lx, -lz) };
+    // The wing's own axis, from the same three angles `drawShip` builds its model matrix from,
+    // rather than the horizontal one. The old version offset along the ground and called the
+    // endpoints the tips, so at 71 degrees of bank it reported two points 7 m above and below where
+    // the wing actually is -- and every hard turn it certifies as "in shot" was drawing a wing that
+    // a person could see leaving the corner of the frame. Dihedral is left out, exactly as
+    // `tools/framefit.mjs` leaves it out, so the two measure one line.
+    const cg = Math.cos(g.gamma);
+    const fwd = [cg * Math.cos(g.heading), Math.sin(g.gamma), cg * Math.sin(g.heading)];
+    const rr = [-fwd[2], 0, fwd[0]];
+    const rl = Math.hypot(rr[0], rr[1], rr[2]) || 1;
+    rr[0] /= rl;
+    rr[1] /= rl;
+    rr[2] /= rl;
+    const up0 = [rr[1] * fwd[2] - rr[2] * fwd[1], rr[2] * fwd[0] - rr[0] * fwd[2],
+      rr[0] * fwd[1] - rr[1] * fwd[0]];
+    const cb = Math.cos(g.bank);
+    const sb = Math.sin(g.bank);
+    const w = [rr[0] * cb - up0[0] * sb, rr[1] * cb - up0[1] * sb, rr[2] * cb - up0[2] * sb];
+    /** @param {number} k metres along the right wing @returns {{x: number, y: number}} */
+    const tip = (k) => at(w[0] * k, w[1] * k, w[2] * k);
+    return { centre: at(0, 0, 0), left: tip(-SPAN / 2), right: tip(SPAN / 2) };
   },
   /**
    * Where a point in the world lands on the screen, in the same -1..1 the renderer works in, with
@@ -1267,11 +1467,13 @@ const harness = {
     const sky = need(world.sky, 'air');
     const mark = activeMark(task);
     return {
-      t: world.time, day: world.day, x: g.x, z: g.z, alt: g.alt, agl: g.agl,
-      ias: g.ias * 3.6, tas: g.v, vz: g.wAir, bank: g.bankDeg, gamma: g.gamma,
+      t: world.time, day: world.day,
+      // Position, airspeeds, the variometer, the bank, and the panel's own three numbers: exactly
+      // what `stepRival` hands the other glider, from the same function, so a tool can fly the game
+      // by the readout and an opponent cannot be ahead of it.
+      ...legState(g, task, world.expectedClimb),
+      gamma: g.gamma,
       stick: { ...stickNow() },
-      // The panel's own three numbers, so an outside pilot steers by the same instruments a person reads.
-      ...instruments(),
       // What the altimeter is doing, as opposed to the variometer: the air's rise plus the aircraft's
       // sink through it. The number a pilot reads to decide whether a turn is worth holding.
       net: g.climbRate + g.wAir,
@@ -1297,13 +1499,33 @@ const harness = {
       // The camera, as an answer to one question: is the eye ahead of the ship or behind it? A
       // look-back frame has to be provably looking back, and `astern` alone would pass on a rig that
       // was told to come about and did not.
+      //
+      // `graze` answers a question the solved rig cannot: what angle the painted frame actually
+      // delivers on the wing. `cam.js` solves for the berth, and then the eye is smoothed towards it
+      // and clamped off the ground, so the angle worth holding is the one measured from where the eye
+      // has arrived at. A wing that comes back as a hairline is a framing failure that every number
+      // in the solver can pass, which is how long it took to notice one.
       cam: { ahead: Number(((cam.x - g.x) * Math.cos(g.heading)
-        + (cam.z - g.z) * Math.sin(g.heading)).toFixed(1)), astern: Number(cam.astern.toFixed(3)) },
-      heading: g.heading, n: g.n, clouds: sky.clouds.length, parcels: sky.parcels.length,
+        + (cam.z - g.z) * Math.sin(g.heading)).toFixed(1)), astern: Number(cam.astern.toFixed(3)),
+        eye: [Number(cam.x.toFixed(2)), Number(cam.y.toFixed(2)), Number(cam.z.toFixed(2))],
+        graze: Number(wingView([cam.x - g.x, cam.y - g.alt, cam.z - g.z],
+          g.bank, g.gamma, g.heading).graze.toFixed(4)) },
+      n: g.n, clouds: sky.clouds.length, parcels: sky.parcels.length,
       cloudbase: LCL, mark: mark.label, markDistance: distanceTo(g.x, g.z, mark),
       taskIndex: task.index, taskDone: task.done, landed: g.landed, ended: world.ended,
       bestClimb: world.stats.bestClimb, distance: completedDistance(task, g.x, g.z),
       wind: sky.wind(g.alt),
+      // The other glider, so a test can hold the race to what it claims and a tool can print the
+      // gap it cannot see. `distance` is its own progress along the same course, `gap` is yours
+      // less hers, and `finished` / `out` are times on the day's clock or null.
+      rival: world.rival === null ? null : {
+        x: world.rival.glider.x, z: world.rival.glider.z, alt: world.rival.glider.alt,
+        agl: world.rival.glider.agl, ias: world.rival.glider.ias * 3.6,
+        marks: world.rival.task.index, mode: world.rival.mode,
+        distance: completedDistance(world.rival.task, world.rival.glider.x, world.rival.glider.z),
+        gap: race().gap, finished: world.rival.finished, out: world.rival.out,
+        landed: world.rival.glider.landed,
+      },
     };
   },
   /**
