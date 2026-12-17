@@ -446,10 +446,16 @@ void main() {
   // difference between a hedge and a lattice: the same dark green, broken on a twenty-two metre
   // scale, reads as something that was planted and neglected rather than as something stroked.
   col = mix(col, vec3(0.098, 0.158, 0.094), ink * 0.42 * step(0.74, hash(floor(R / 34.0))));
-  // A hedge is four metres up, and the sun is thirty-four degrees above the horizon, so it lays a
-  // six metre shadow on the side away from the light. That is what turns a drawn outline into
-  // something standing on the ground, and it is deliberately one-sided: the same dark band on both
-  // sides would put the chessboard back and say nothing about where the sun is.
+  // A hedge is four metres up, so it lays 4/tan(elevation) metres of shadow away from the light:
+  // six metres at thirty-four degrees, twenty at the clamp, and deliberately one-sided, because the
+  // same band on both edges would put the chessboard back and say nothing about where the sun is.
+  // Measured 2026-12-17, because the comment used to claim this was what stood the landscape on the
+  // ground and it is not: deleting these three lines moves 0 to 676 pixels of 1,296,000 across the
+  // last hour of the afternoon, and a build that paints the term's own footprint shows why. The
+  // offset is the same size as the three-to-nine-metre hedge it starts from, and the factor below
+  // mutes it wherever they overlap, so what survives is a fringe on the lee side. It stays because a
+  // fringe is a fact about the sun and costs one fetch; it is not relief, and must not be quoted as
+  // the reason the ground reads as anything but a painted map at low sun.
   vec2 castWorld = uSun.xz * (4.0 / max(uSun.y, 0.2));
   float castInk = hedgeCoverage(R + vec2(castWorld.x * ca + castWorld.y * sa,
     -castWorld.x * sa + castWorld.y * ca)) * near;
