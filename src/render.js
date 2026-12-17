@@ -75,9 +75,15 @@ const vec3 WARM = vec3(1.34, 1.11, 0.86);
 // number: the sky's version is weighted by how low the ray is, and at the line that weight is one.
 const float GLARE = 0.06;
 
+// The lobe is written as (1 + cos)/2 raised to a power rather than as cos clamped at zero, and the
+// reason is a line.  pow(max(cos, 0.0), 1.7) has an infinite slope where it meets its own clamp --
+// ninety degrees from the sun, all the way up the sky -- and a ramp that starts at infinite slope is
+// what an eye reads as a straight edge, wherever the ramp itself is.  observed 2026-12-17: the same
+// clamp is why a frame banked forty-five degrees carried a pale line across the sky that turned with
+// the aircraft.  A lobe with no corner in it is also the honest shape: scattering has none.
 float forwardScatter(vec2 dirXZ, vec2 sunXZ) {
   vec2 sd = normalize(sunXZ + vec2(1e-5));
-  return pow(max(dot(normalize(dirXZ + vec2(1e-5)), sd), 0.0), 1.7);
+  return pow(0.5 + 0.5 * dot(normalize(dirXZ + vec2(1e-5)), sd), 3.5);
 }
 
 // The whole sky in the direction d, for the sun, zenith and horizon uniforms this shader already
@@ -88,11 +94,16 @@ float forwardScatter(vec2 dirXZ, vec2 sunXZ) {
 // colour washed the blue out of the top half of every picture.  What the wedge adds is the warm
 // side, and only in the sun's azimuth -- on flat country with no cumulus that wedge is how you
 // know which way you are going.
+// Both height profiles start flat.  pow(t, 0.42) and 1 - pow(t, 0.55) are each flat-to-vertical at
+// t = 0, which is the horizon, so together they put the steepest part of the whole sky gradient hard
+// against the horizon line: a bright strip with a crisp outer edge, running along it, which is the
+// thing a pilot then reads as a shoreline that is not there.  exp and a reciprocal both begin with a
+// finite slope, and the same glow survives one to three degrees up instead of in the first pixel.
 vec3 airMass(vec3 d) {
   float t = clamp(d.y, 0.0, 1.0);
   float fs = forwardScatter(d.xz, vec2(uSun.x, uSun.z));
-  float low = 1.0 - pow(t, 0.55);
-  vec3 col = mix(uHorizon, uZenith, pow(t, 0.42));
+  float low = 1.0 / (1.0 + pow(t / 0.22, 2.0));
+  vec3 col = mix(uHorizon, uZenith, 1.0 - exp(-t / 0.26));
   col = mix(col, uHorizon * WARM, fs * low * 0.85);
   return col + vec3(1.0, 0.86, 0.66) * fs * fs * GLARE * low;
 }`;
@@ -590,6 +601,20 @@ void main() {
   // perspective rather than a colour. See GLSL_AIR for the two seams this replaces.
   vec3 vd = normalize(vView);
   float fg = 1.0 - exp(-pow(vDist / 13000.0, 1.15));
+  // The heightmap is a square, and past its edge hAt clamps to the last row of samples it has,
+  // which is lit ground rather than air. The outer ring of the clipmap reaches 51.2 km and the data
+  // stops at 28, so that boundary is a straight line with corners at a fixed distance from the *eye*
+  // -- and a line at a fixed distance from the eye sweeps across the picture as the aircraft turns.
+  // observed 2026-12-17, from the operator: "horizontal-ish lines that are supposed to be a sky
+  // effect, but they turn with the airplane". Nothing about it is a sky effect: with the terrain pass
+  // switched off the lines are simply gone. What the distance was already doing at 28 km -- fading the
+  // ground 91 per cent of the way onto the air mass -- is finished off here instead, over the last
+  // quarter of the map, so the data ends inside fog rather than in daylight. The bounds are written
+  // with toFixed(1) because a bare 20160 is an integer literal and GLSL ES has no integer smoothstep;
+  // the compiler's whole complaint is "no matching overloaded function found".
+  float dataEdge = smoothstep(${(MAP_SIZE * 0.36).toFixed(1)}, ${(MAP_SIZE * 0.44).toFixed(1)},
+    max(abs(P.x), abs(P.y)));
+  fg = max(fg, dataEdge);
   // Distance, not depression angle: anything gated on the depression angle draws that angle, and
   // on flat country the two-degree contour is a long pale curve across the middle of the picture,
   // running parallel to the horizon and impossible to mistake for anything but a shoreline.

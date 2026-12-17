@@ -5,41 +5,50 @@
  *
  * `src/cam.js` decides the camera rig from a budget over angles; this turns that budget into the
  * numbers a person can check -- the ship's centre and both wingtips, in normalised device
- * coordinates, where +-1 is the edge of the frame. It projects with the same `perspective` --
- * the field of view `framing()` chooses for that shape, not a constant -- and the same `lookAt`
+ * coordinates, where +-1 is the edge of the frame. It projects with the same `perspective` -- the
+ * field of view `framing()` chooses for that shape, not a constant -- and the same `lookAt`
  * the renderer uses, so it cannot quietly disagree with what gets painted.
  *
- * Phone held upright is 0.46, held sideways 2.16, a desktop 16:9 is 1.78, a tall Android 20:9 is
- * 0.45. Every one of them has to hold the whole aircraft with room for a bank.
+ * What is shared with the app is the rig, because a second copy of a law is a second law and the
+ * two drift. What is written out again here is the *airframe*: the wing's own frame is rebuilt from
+ * the same three angles `src/render.js` builds its model matrix from, independently of the camera
+ * code, and the grazing angle below is measured off that mesh against the eye -- not read back from
+ * `cam.js`. That is the pair worth checking against each other, because the angle a law solves for
+ * is not the angle a frame shows until something projects it, and a hairline wing has gone unremarked
+ * while every number in this file was inside its band.
  *
- * The eye is re-derived here from `framing()` by the same arithmetic as `camAnchor` in `src/app.js`,
- * on purpose: the tool is meant to be able to disagree with the app. That is also its price -- a
- * change to the berth has to be made in both places or the check keeps passing on the old rig, and
- * the look-back rows in the table below are what a mismatch shows up in. What settled that question
- * for the last change was not this file either way but a photograph of three laws in both cameras.
+ * Phone held upright is 0.46, held sideways 2.16, a desktop 16:9 is 1.78, a tall Android 20:9 is
+ * 0.45. Every one of them has to hold the whole aircraft with room for a bank, at the flight-path
+ * angles the sailplane actually flies: a glide, level, and a climb.
  */
 import { perspective, lookAt, multiply } from '../src/mats.js';
-import { CAM_ROLL, SPAN, framing, sideFactor } from '../src/cam.js';
+import { CAM_ROLL, SPAN, eyeOffset, framing } from '../src/cam.js';
 
 const DEG = Math.PI / 180;
 const NEAR = 12;
 const FAR = 90000;
 
 /**
- * The ship's own points, projected. `lateral` is across the wings, `vertical` up the fin; both are
- * rolled by `bankDeg` because that is what a bank does to them, while the frame rolls by
- * CAM_ROLL of it because that is what the camera does to the picture.
+ * The ship's own points, projected.
+ *
+ * `lateral` is across the wings and `vertical` up the fin, both in the airframe's own coordinates,
+ * which are built here the way `src/render.js` builds them: the flight path at `gammaDeg`, the wing
+ * rolled about it by `bankDeg` with positive bank putting the right wing down. The frame then rolls
+ * by CAM_ROLL of the bank, because that is what the camera does to the picture.
+ *
+ * @param {number} aspect @param {number} bankDeg @param {number} astern 0 for the chase eye, 1 for
+ *   the look-back eye @param {number} gammaDeg flight-path angle, up positive
  */
-export function frameFit(aspect, bankDeg = 0, astern = 0) {
+export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   const f = framing(aspect);
   const bank = bankDeg * DEG;
-  // The berth exactly as `camAnchor` builds it, look-back included: the whole rig turns through
-  // half a circle about the ship, which puts the eye over the right wing instead of the left, and
-  // the side law is read from wherever the eye ended up.
+  const gamma = gammaDeg * DEG;
+  // The berth exactly as `camAnchor` in `src/app.js` builds it, look-back included, and the same
+  // lift the wing law asks for. The ship is at the origin and its heading is zero, which costs
+  // nothing: every number below is a difference measured in the frame.
   const yaw = astern * Math.PI;
-  const side = f.side * sideFactor(bank * Math.cos(yaw));
-  const eye = [-f.back * Math.cos(yaw) + side * Math.sin(yaw), f.rise,
-    -f.back * Math.sin(yaw) - side * Math.cos(yaw)];
+  const o = eyeOffset(f, bank, gamma, 0, yaw);
+  const eye = [o.x, o.y, o.z];
   const aim = [f.ahead * Math.cos(yaw), f.aimRise, f.ahead * Math.sin(yaw)];
   const dx = aim[0] - eye[0];
   const dy = aim[1] - eye[1];
@@ -49,34 +58,48 @@ export function frameFit(aspect, bankDeg = 0, astern = 0) {
   const view = new Float32Array(16);
   const vp = new Float32Array(16);
   perspective(proj, f.fovy, aspect, NEAR, FAR);
-  const up = rolledFor([dx / fl, dy / fl, dz / fl], bankDeg * DEG * CAM_ROLL);
+  const up = rolledFor([dx / fl, dy / fl, dz / fl], bank * CAM_ROLL);
   lookAt(view, eye, aim, up);
   multiply(vp, proj, view);
+  const cg = Math.cos(gamma);
+  const sg = Math.sin(gamma);
+  // fwd, then the airframe's up, then the rolled wing and its normal -- the same four lines as the
+  // glider block in `src/render.js`, which is the thing that gets painted.
+  const fwd = [cg, sg, 0];
+  const rr = [-fwd[2], 0, fwd[0]];
+  const rlen = Math.hypot(rr[0], rr[1], rr[2]) || 1;
+  const r1 = [rr[0] / rlen, rr[1] / rlen, rr[2] / rlen];
+  const up0 = [r1[1] * fwd[2] - r1[2] * fwd[1], r1[2] * fwd[0] - r1[0] * fwd[2],
+    r1[0] * fwd[1] - r1[1] * fwd[0]];
+  const cb = Math.cos(bank);
+  const sb = Math.sin(bank);
+  const r2 = [r1[0] * cb - up0[0] * sb, r1[1] * cb - up0[1] * sb, r1[2] * cb - up0[2] * sb];
+  const u2 = [r2[1] * fwd[2] - r2[2] * fwd[1], r2[2] * fwd[0] - r2[0] * fwd[2],
+    r2[0] * fwd[1] - r2[1] * fwd[0]];
   const project = (lateral, vertical) => {
-    const y = vertical * Math.cos(bank) - lateral * Math.sin(bank);
-    const z = lateral * Math.cos(bank) + vertical * Math.sin(bank);
-    const w = vp[3] * 0 + vp[7] * y + vp[11] * z + vp[15];
-    const cx = vp[0] * 0 + vp[4] * y + vp[8] * z + vp[12];
-    const cy = vp[1] * 0 + vp[5] * y + vp[9] * z + vp[13];
-    return { x: cx / w, y: cy / w };
+    const w = [vertical * u2[0] + lateral * r2[0], vertical * u2[1] + lateral * r2[1],
+      vertical * u2[2] + lateral * r2[2]];
+    const d = vp[3] * w[0] + vp[7] * w[1] + vp[11] * w[2] + vp[15];
+    return {
+      x: (vp[0] * w[0] + vp[4] * w[1] + vp[8] * w[2] + vp[12]) / d,
+      y: (vp[1] * w[0] + vp[5] * w[1] + vp[9] * w[2] + vp[13]) / d,
+    };
   };
   const centre = project(0, 0);
   const left = project(SPAN / 2, 0);
   const right = project(-SPAN / 2, 0);
   // How high the eye sits above the wing's own plane, in degrees, at whichever tip is seen most
   // edge-on. Positive is the sunlit top surface; near zero the whole wing is a hairline; negative
-  // means the frame is under the wing looking up at the belly. Both tips divide the same numerator
-  // -- the plane runs through the ship, so a tip's offset from it is zero -- and the further tip
-  // divides it by the longer line of sight, so that is the one that goes dark first. The wing's
+  // means the frame is under the wing looking up at the belly. Both tips lie in the plane and divide
+  // the same numerator, so the further one -- longer line of sight -- goes dark first. The wing's
   // dihedral (render.js lifts the tip 0.55 m) is deliberately left out: it moves this by about a
   // degree, and it is the rig, not the airframe, that has to keep the angle honest.
-  const wingUp = [0, Math.cos(bank), Math.sin(bank)];
   const grazeAt = (lateral) => {
-    const tip = [0, -lateral * Math.sin(bank), lateral * Math.cos(bank)];
+    const tip = [lateral * r2[0], lateral * r2[1], lateral * r2[2]];
     const d = [eye[0] - tip[0], eye[1] - tip[1], eye[2] - tip[2]];
-    const along = (d[1] * wingUp[1] + d[2] * wingUp[2])
+    const along = (d[0] * u2[0] + d[1] * u2[1] + d[2] * u2[2])
       / (Math.hypot(d[0], d[1], d[2]) || 1);
-    return Math.asin(along) * 180 / Math.PI;
+    return Math.asin(Math.max(-1, Math.min(1, along))) * 180 / Math.PI;
   };
   const [grazeRight, grazeLeft] = [grazeAt(SPAN / 2), grazeAt(-SPAN / 2)];
   const graze = Math.abs(grazeRight) < Math.abs(grazeLeft) ? grazeRight : grazeLeft;
@@ -85,7 +108,7 @@ export function frameFit(aspect, bankDeg = 0, astern = 0) {
   // A banked wing stands up in the frame, where measuring only dx would report it as vanished.
   const span = Math.hypot(left.x - right.x, (left.y - right.y) / aspect) / 2;
   const tip = (q) => Math.max(Math.abs(q.x), Math.abs(q.y));
-  return { rig: f, centre, left, right, span, graze,
+  return { rig: f, centre, left, right, span, graze, lift: o.lift,
     reach: Math.max(tip(left), tip(right)) };
 }
 
@@ -106,7 +129,7 @@ function rolledFor(forward, roll) {
 
 const VIEWPORTS = [
   ['phone up 390x844', 390 / 844],
-  ['phone up 412x915', 412 / 915],
+  ['phone up 20:9', 9 / 20],
   ['tablet up 800x1280', 800 / 1280],
   ['square', 1],
   ['laptop 1440x900', 1440 / 900],
@@ -116,22 +139,22 @@ const VIEWPORTS = [
 ];
 
 if (process.argv[1].endsWith('framefit.mjs')) {
-  console.log('viewport              aspect  back   side   ahead   centre x/y    tips x        span  reach  graze');
-  // 28 degrees is where a rig that keeps the eye out to the left puts the eye in the wing's own
-  // plane, so the table has to be able to show that bank and the one either side of it. The look-back
-  // rows are the same question with the eye on the other side, which is the sign the first version
-  // of the slide got wrong.
-  for (const [bank, astern] of [[0, 0], [28, 0], [45, 0], [0, 1], [-28, 1], [45, 1]]) {
-    console.log(`--- bank ${bank} deg, ${astern ? 'looking back' : 'looking ahead'}`);
+  console.log('viewport              aspect  back   side   ahead   centre x/y    tips x        span  reach  graze  lift');
+  // 28 degrees is where a rig that keeps the eye still puts the eye in the wing's own plane, and a
+  // glide of 5 degrees brings that fault down to about 20, so the table has to show both. The
+  // look-back rows are the same question with the eye over the other wing.
+  for (const [bank, gamma, astern] of [[0, 0, 0], [20, -5, 0], [28, 0, 0], [45, -5, 0],
+    [71.6, -5, 0], [20, 8, 0], [0, 0, 1], [28, 0, 1], [71.6, -5, 1]]) {
+    console.log(`--- bank ${bank} deg, flight path ${gamma} deg, ${astern ? 'looking back' : 'looking ahead'}`);
     for (const [label, aspect] of VIEWPORTS) {
-      const r = frameFit(aspect, bank, astern);
+      const r = frameFit(aspect, bank, astern, gamma);
       const n = (v) => v.toFixed(3).padStart(6);
       console.log(`${label.padEnd(20)} ${aspect.toFixed(2).padStart(5)} `
         + `${r.rig.back.toFixed(1).padStart(5)} ${r.rig.side.toFixed(1).padStart(6)} `
         + `${r.rig.ahead.toFixed(1).padStart(6)}  `
         + `${n(r.centre.x)}${n(r.centre.y)}  ${n(r.left.x)}${n(r.right.x)}  `
         + `span ${r.span.toFixed(3)} reach ${r.reach.toFixed(3)}`
-        + ` graze ${r.graze.toFixed(1).padStart(5)}`);
+        + ` graze ${r.graze.toFixed(1).padStart(5)} lift ${r.lift.toFixed(1).padStart(5)}m`);
     }
   }
 }

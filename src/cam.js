@@ -87,54 +87,171 @@ export const SPAN_SHARE = 0.72;
  *  Scaled with the field below, because what it really holds is the ship's height in the picture:
  *  `rise / slant` is 0.249 at the base field, and the frame is 14.2 degrees taller on a phone. */
 export const RISE_OF_SIDE = 0.53;
-/** The bank at which the eye has crossed to the inside of the turn.
+/** The smallest angle at which the frame may look down on the wing.
  *
- * The eye hangs `RISE_OF_SIDE` of its own lateral offset above the ship, so with the eye on the
- * left a right bank tilts the wing plane up toward it, and at `atan(RISE_OF_SIDE)` -- 27.9 degrees
- * -- the plane reaches the eye. Through a few degrees either side of that the whole wing is seen at
- * a grazing angle and comes back as a dark hairline: one half shows its top, the other its
- * underside, and neither has a width to read. That attitude is not an extreme, it is where a
- * thermal is flown, and it is the reason a hard bank looked wrong long after the mesh and the
- * framing were each found to be right.
+ * At zero the wing is edge-on and comes back as a hairline: one half shows its top surface, the
+ * other its underside, and neither has a width to read. That is not an extreme attitude. A rig that
+ * never moves hangs `RISE_OF_SIDE` of its own lateral offset above the ship, so it meets the wing's
+ * own plane at `atan(RISE_OF_SIDE)` -- 27.9 degrees of bank -- and a 3 degree glide, which is this
+ * sailplane cruising, tilts the plane up through the eye early enough to bring the fault to about 20,
+ * which is a turn anyone makes on the way to a ridge.
  *
- * Sliding the eye to the side the wing is going down puts the plane on the far side of the eye for
- * every bank the model allows, so one face of the wing -- the sunlit one -- is what the frame gets.
- * The slide is spread over the first 20 degrees so that level flight keeps the rig it was designed
- * with: a lit flank, a canopy, and a wingtip out against the country the ship is turning across.
+ * `observed 2026-12-17`, from renders of one wing at labelled attitudes: 0.2 and 4.2 degrees read as
+ * a wire, 6.2 as a thin thing that is still a wing, and from 10.2 upward it has a face with the whole
+ * sunlit span on it. Ten is the floor because it is the first of those that does not depend on how
+ * close you hold the phone.
  */
-export const CROSS_BANK = 20 * DEG;
+export const GRAZE_MIN = 10 * DEG;
 
-/** How far inside the turn the eye ends up, as a fraction of the offset it starts with.
+/** How much of the shortfall may be bought with height, as a fraction of the height the eye already
+ *  has above the ship.
  *
- * The eye does not have to reach the mirror image of itself. What has to hold is the angle it looks
- * down on the wing at, and that is set by how far it stands off the plane, not by matching the other
- * side. Three things were measured over eight viewports, both cameras and the whole bank range the
- * controls hold, and they do not agree on one number:
+ * Height is the cheap currency: one metre of it buys one metre of clearance at every bank. What makes
+ * it dear is the picture. The eye climbing in between the ship and the sky pushes the ship down the
+ * frame, and on a wide screen, whose vertical field is the narrowest, a wingtip leaves the bottom
+ * edge there as easily as it leaves the side.
  *
- *   - the grazing angle on the wing: 12.4 degrees at -1, 12.1 at -0.5, 11.0 at -0.25, 9.7 at -0.2;
- *   - how near a wingtip comes to the frame edge: 0.818 at -1, 0.890 at -0.5, 0.954 at -0.25, where
- *     a tall phone at full bank in the look-back view is what runs out first;
- *   - the lift memory a player reads in that same view, as a share of the frame: 0.545 desktop and
- *     0.297 phone at -1, 0.629 and 0.536 at -0.5, 0.662 and 0.557 at -0.25, against the 0.400 per
- *     cent `tools/capture.mjs` requires the marking to cover.
- *
- * So going all the way across costs the marking and buys nothing, and stopping short crowds the
- * frame. Half an offset inside is where all three hold with room: the guarantee is the angle, the
- * camera travels 1.5 offsets instead of two, and the marking stays findable.
+ * 0.65, measured over the eight viewports, both cameras and the whole bank range at the flight-path
+ * angles the model actually flies: it holds the furthest wingtip 0.932 of the way to the frame edge,
+ * against the 0.95 the framing test holds, and it is the smallest allowance that still delivers
+ * `GRAZE_MIN` everywhere -- 0.6 gives up a quarter of a degree at 15 degrees of bank in a dive, and
+ * 1.0 puts a tip at 1.016 on a 21:9 monitor at 48 degrees of bank.
  */
-export const CROSS_TO = -0.5;
+export const LIFT_OF_RISE = 0.65;
+
+/** Below this value of `sin(bank)` the lateral purchase is not made at all.
+ *
+ * A metre sideways buys `sin(bank)` metres of clearance, which is 0.05 at 3 degrees of bank: the eye
+ * would spend its whole 16 m offset to move a few centimetres off the wing's plane, and that is the
+ * sweep the camera is not allowed to make. 0.26 is ten metres of travel per metre of clearance, about
+ * 15 degrees of bank, and below it what the eye is short is small in absolute terms -- a metre or two,
+ * from a steep descent rather than from the bank -- and height answers it.
+ */
+export const WORTH_MIN = 0.26;
 
 /**
- * The lateral rig's sign and reach: 1 on the side the eye starts on, 0 on the flight line,
- * `CROSS_TO` of the offset on the inside of the turn.
+ * The two directions the wing stands off from the ship, in world axes.
  *
- * @param {number} bank radians, read from the side the eye is on: positive when the wing on that
- *   side is going down. The chase rig hangs to the left and the look-back rig to the right, so the
- *   caller turns the ship's bank over when the camera has come about.
- * @returns {number}
+ * These are the mesh's own columns: `src/render.js` builds the same pair from the same three angles,
+ * positive bank being the right wing going down, and `up` here is the normal to the wing rather than
+ * the world's up. They are written out again rather than imported because the renderer needs them as
+ * a 4x4 matrix and the camera needs them to ask a question about a plane, and routing the camera
+ * through the drawing code for a fact about geometry would be the wrong dependency.
+ *
+ * @param {number} bank radians @param {number} gamma radians, flight-path angle, up positive
+ * @param {number} heading radians
+ * @returns {{right: number[], up: number[]}}
  */
-export function sideFactor(bank) {
-  return 1 + (CROSS_TO - 1) * clamp(bank / CROSS_BANK, 0, 1);
+function wingFrame(bank, gamma, heading) {
+  const cg = Math.cos(gamma);
+  const sg = Math.sin(gamma);
+  const cb = Math.cos(bank);
+  const sb = Math.sin(bank);
+  const h = [Math.cos(heading), 0, Math.sin(heading)];
+  // To the ship's right, level: the direction the side offset is measured along.
+  const n = [-h[2], 0, h[0]];
+  // Rolling the wing about the flight path takes the level right `n` and the airframe's up
+  // (`cg` up minus `sg` aft) with it, in the same combination the renderer uses.
+  return {
+    right: [cb * n[0] + sb * sg * h[0], -sb * cg, cb * n[2] + sb * sg * h[2]],
+    up: [-cb * sg * h[0] + sb * n[0], cb * cg, -cb * sg * h[2] + sb * n[2]],
+  };
+}
+
+/**
+ * Where the eye sits relative to the ship: the berth `framing()` asks for, moved the shortest
+ * distance that keeps `GRAZE_MIN` on the wing.
+ *
+ * The berth is a horizontal offset -- back along the smoothed heading, out to one side, up by `rise`
+ * -- and the wing plane runs through the ship, so what buys the angle is the eye's clearance from that
+ * plane. There are two ways to buy clearance and they cost in different currencies. Height buys it one
+ * metre for one metre and spends the frame's height. A sideways slide spends nothing the eye needs
+ * vertically, but it buys at `sin(bank)` metres per metre, so it is a poor purchase below about 15
+ * degrees of bank and a cheap one above 45. The law asks for the shortfall, pays for it with height up
+ * to `LIFT_OF_RISE`, and buys the rest sideways up to the flight line -- the eye may come in to the
+ * line but never across it, because across it the eye is on the wrong side of the aircraft for the
+ * picture `framing()` solved, the aim point swings off to one side, and a tip leaves the frame.
+ *
+ * The law that shipped spent all of it sideways and all of it on a ramp: the eye reached the far side
+ * of the flight line by 20 degrees of bank -- 24 m on a monitor, 32 m on a portrait phone -- and did
+ * the same thing whichever way the wing was going. `observed 2026-12-17`, from the operator: "camera
+ * behaves correctly when turning left, but moves way further than it should when turning right". The
+ * two turn directions are not the same question, because the eye hangs to one side: banked toward the
+ * side the eye is on, the plane drops away from it and nothing is owed, and banked away the plane
+ * sweeps up through it. Measured over the bank range at the flight-path angles the model flies, a
+ * left-hand turn now moves the chase eye at most 1.2 m, and by 20 degrees of right bank the eye has
+ * moved 4.4 m on a monitor where its predecessor had spent 24. At full bank the two are closer --
+ * 19 m against 24 -- because looking over a wing that is standing on end costs what it costs.
+ *
+ * Perpendicular to a plane is the one direction that leaves the distance measured *within* it
+ * untouched, so with `run` the distance from the foot of the perpendicular to the further tip the wing
+ * is seen at `atan(perp / run)`, the clearance wanted is `run tan(GRAZE_MIN)`, and the shortfall is
+ * the travel. Buying sideways does disturb `run` -- so the buying is measured again afterwards, and
+ * what is still owed is bought a second time. Both tips lie in the plane and share `perp`, so the
+ * further one is the binding tip, and it is the one that goes dark first.
+ *
+ * @param {{back: number, side: number, rise: number}} rig the framing for this viewport
+ * @param {number} bank radians @param {number} gamma radians
+ * @param {number} heading radians, the ship's own
+ * @param {number} berth radians, the camera's smoothed heading plus pi when it has come about
+ * @returns {{x: number, y: number, z: number, lift: number, graze: number}} the offset, how far it was
+ *   moved to get there, and the angle it delivers -- the last two are what `tools/framefit.mjs` and
+ *   `tests/framing.test.mjs` hold against the frame the renderer would paint.
+ */
+export function eyeOffset(rig, bank, gamma, heading, berth) {
+  const c = Math.cos(berth);
+  const s = Math.sin(berth);
+  const { right, up } = wingFrame(bank, gamma, heading);
+  // What the frame currently gets: the eye's clearance from the wing's plane, and its distance to the
+  // further tip measured within that plane.
+  /** @param {number[]} o @returns {{perp: number, run: number}} */
+  const see = (o) => {
+    const perp = o[0] * up[0] + o[1] * up[1] + o[2] * up[2];
+    let run = 0;
+    for (const tip of [SPAN / 2, -SPAN / 2]) {
+      const d = [o[0] - tip * right[0], o[1] - tip * right[1], o[2] - tip * right[2]];
+      const flat = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - perp * perp;
+      run = Math.max(run, Math.sqrt(Math.max(flat, 0)));
+    }
+    return { perp, run };
+  };
+  // The ship's own lateral axis, level, and what a metre along it is worth in clearance: exactly
+  // `sin(bank)`. The axis belongs to the ship while the berth is swung by the camera's lagged heading,
+  // and the two are not the same thing mid-turn; the worth does not care, because the wing normal is
+  // built from the ship's heading alone.
+  const nx = -Math.sin(heading);
+  const nz = Math.cos(heading);
+  const berth0 = [-c * rig.back + s * rig.side, rig.rise, -s * rig.back - c * rig.side];
+  let o = berth0;
+  let risen = 0;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const { perp, run } = see(o);
+    const want = run * Math.tan(GRAZE_MIN) - perp;
+    if (want <= 1e-9) break;
+    // Banked through a quarter turn the normal lies flat and height costs the frame nothing; the
+    // ship's own clamps keep `bank` and `gamma` well clear of that, so the floor on `up[1]` is there
+    // for whatever the airframe becomes rather than for what it is today.
+    const allowance = Math.max(0, LIFT_OF_RISE * rig.rise - risen);
+    const climb = Math.min(want, allowance / Math.max(up[1], 0.05));
+    o = [o[0] + climb * up[0], o[1] + climb * up[1], o[2] + climb * up[2]];
+    risen += climb * up[1];
+    const rest = want - climb;
+    const worth = Math.sin(bank);
+    if (rest > 1e-9 && Math.abs(worth) > WORTH_MIN) {
+      const lat = o[0] * nx + o[2] * nz;
+      const due = rest / worth;
+      // `-lat` is exactly the flight line: it cancels the eye's lateral offset and no further.
+      const inward = -lat;
+      const slide = due * inward > 0 && Math.abs(due) > Math.abs(inward) ? inward : due;
+      o = [o[0] + slide * nx, o[1], o[2] + slide * nz];
+    }
+  }
+  const seen = see(o);
+  return {
+    x: o[0], y: o[1], z: o[2],
+    lift: Math.hypot(o[0] - berth0[0], o[1] - berth0[1], o[2] - berth0[2]),
+    graze: Math.atan2(seen.perp, seen.run),
+  };
 }
 
 /** How much of the ship's bank the frame takes.

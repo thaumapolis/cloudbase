@@ -10,7 +10,7 @@
  * heading, and a thermal turn is flown, not held.
  */
 import assert from 'node:assert/strict';
-import { framing, SPAN, TIP } from '../src/cam.js';
+import { GRAZE_MIN, eyeOffset, framing, SPAN, TIP } from '../src/cam.js';
 import { MAX_BANK } from '../src/glider.js';
 import { frameFit } from '../tools/framefit.mjs';
 
@@ -25,6 +25,7 @@ const VIEWPORTS = [
   ['ultrawide 3440x1440', 21 / 9],
 ];
 const BANKS = [0, 25, -45, 60];
+const DEG = Math.PI / 180;
 
 for (const [name, aspect] of VIEWPORTS) {
   for (const bank of BANKS) {
@@ -55,49 +56,99 @@ for (const [name, aspect] of VIEWPORTS) {
   }
 }
 
-// The eye must never end up in the wing's own plane. This is the defect the four banks above let
-// through: a rig that hangs `rise` above the ship and `side` out to one side of it meets the plane
-// at atan(rise / side) -- 27.9 degrees of bank on a monitor, 30.8 on a portrait phone, whose field
-// opens and takes the ratio with it. Through a few degrees either side of that the whole wing is
-// seen at a grazing angle and comes back as a dark hairline, and 28 degrees is not an extreme: it
-// is where a thermal is flown. Measured over the range the controls hold, the rig that shipped spent
-// every bank from 8 upward under this band, with |graze| below 3 degrees from bank 23 to 33 and a
-// sign flip to the underside at 28.4. The rig that replaces it slides the eye to the inside of the
-// turn, and its worst angle anywhere in the range -- both cameras, eight viewports -- is 11.0
-// degrees: one face, the sunlit one.
+// The wing must keep a face at every attitude the controls hold, and the eye must not visit half the
+// sky to get it. Both halves are checked because the defect that shipped satisfied them one at a time:
+// a rig that hangs `rise` above the ship and `side` out to one side meets the wing's own plane at
+// atan(rise / side) -- 27.9 degrees of bank, and a 3 degree cruise glide brings that down to about 20
+// -- where the whole wing comes back as a dark hairline; and the law that was written to cure it slid
+// the eye 1.5 offsets across the flight line by 20 degrees of bank in one turn direction only, which
+// read as the camera losing the aircraft.
 //
-// What the band does not pin is how fast the cross happens: a law taking 60 degrees to cross passes
-// it, because it spends the crossing bank near the flight line, where the eye is above the plane
-// whichever way the wing is tilted. `CROSS_BANK` is a composition choice, not a geometric one, and
-// it is checked by looking at the frames.
+// The sweep therefore covers bank, flight-path angle, viewport and camera, and holds four things:
 //
-// Both cameras are swept, because LOOK BACK turns the berth through half a circle and the eye ends up
-// over the right wing: the first version of the slide read the bank plainly, and a photograph of
-// three laws at five attitudes each showed it curing the chase view while leaving the look-back view
-// edge-on at bank -28 and making bank +28 edge-on too. Symmetry here is the assertion that the sign
-// was taken from the eye and not from the ship.
+//   - `graze` at or above `GRAZE_MIN`, measured off the projected mesh rather than off the camera's
+//     own arithmetic, so the law cannot be right about itself and wrong about the picture;
+//   - the law's own reported angle agreeing with that measurement, which is the check that would have
+//     caught both of the sign errors this rig has had -- a berth swung by half a circle and a wing
+//     rolled the other way round each look plausible in the algebra and put the eye under the wing;
+//   - the wingtip inside the frame, because clearance bought by moving the eye is also a move of the
+//     picture: the same sweep runs out of the bottom edge on a 21:9 monitor at 48 degrees of bank if
+//     the eye is allowed to climb for the angle without a limit;
+//   - and the travel itself, including the promise that a turn the wing plane is moving *away* from
+//     pays for itself: banked left, with the eye hanging left, the chase camera is measured never to
+//     move more than 1.2 m, and the band below leaves it a metre and a half of room for a change to
+//     the airframe before this has to be re-measured.
+const GAMMAS = [-5.3, -3, 0, 1.4];
 const SWEEP = [];
 for (let bank = -MAX_BANK; bank <= MAX_BANK + 1e-9; bank += 5 * Math.PI / 180) {
   SWEEP.push(bank * 180 / Math.PI);
 }
 const CAMERAS = [['chase', 0], ['look-back', 1]];
+let worstTravel = 0;
+let worstLeftTravel = 0;
 for (const [name, aspect] of VIEWPORTS) {
-  for (const [which, astern] of CAMERAS) {
-    for (const bank of SWEEP) {
-      const f = frameFit(aspect, bank, astern);
-      assert.ok(f.graze >= 10,
-        `${name} ${which} at ${bank.toFixed(1)} degrees of bank: the eye sits`
-        + ` ${f.graze.toFixed(1)} degrees above the wing plane, so the wing is edge-on and the one`
-        + ' instrument the frame carries has no face left to show');
-      // The eye now moves sideways with the bank, so this holds the wing inside the frame at every
-      // attitude rather than at the four the block above samples.
-      assert.ok(f.reach <= 0.95,
-        `${name} ${which} at ${bank.toFixed(1)} degrees of bank: a wingtip reaches`
-        + ` ${f.reach.toFixed(3)} of the way to the frame edge, and the slide must not be what`
-        + ' pushes it out');
+  for (const gamma of GAMMAS) {
+    for (const [which, astern] of CAMERAS) {
+      for (const bank of SWEEP) {
+        const rig = framing(aspect);
+        const eye = eyeOffset(rig, bank * DEG, gamma * DEG, 0, astern * Math.PI);
+        const f = frameFit(aspect, bank, astern, gamma);
+        assert.ok(f.graze >= GRAZE_MIN * 180 / Math.PI - 0.02,
+          `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees:`
+          + ` the eye sits ${f.graze.toFixed(1)} degrees above the wing plane, so the wing is`
+          + ' edge-on and the one instrument the frame carries has no face left to show');
+        assert.ok(Math.abs(f.graze - eye.graze * 180 / Math.PI) < 0.02,
+          `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees:`
+          + ` the camera's law reports ${eye.graze.toFixed(3)} degrees and the projected mesh says`
+          + ` ${f.graze.toFixed(3)}, so the frame is not the geometry the camera was solved against`);
+        assert.ok(f.reach <= 0.95,
+          `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: a`
+          + ` wingtip reaches ${f.reach.toFixed(3)} of the way to the frame edge, and buying the`
+          + ' angle with eye movement must not be what pushes it out');
+        worstTravel = Math.max(worstTravel, eye.lift);
+        if (bank < 0 && astern === 0) worstLeftTravel = Math.max(worstLeftTravel, eye.lift);
+      }
     }
   }
 }
+// The eye may spend its own geometry chasing the wing's plane and no more: `side` and `rise` are what
+// it was built with, and anything beyond them is a camera that has left the aircraft it was assigned.
+assert.ok(worstTravel <= Math.hypot(framing(390 / 844).side, framing(390 / 844).rise) + 2.5,
+  `the eye travels ${worstTravel.toFixed(1)} m from its berth somewhere in the bank range, which is`
+  + ' further than the rig itself');
+assert.ok(worstLeftTravel <= 2.5,
+  `a left-hand turn moves the chase eye ${worstLeftTravel.toFixed(1)} m at its worst; the plane drops`
+  + ' away from an eye hanging on the left, so there is nothing for the camera to chase');
+
+// The camera's own smoothing is what keeps the picture steady -- `camStep` chases whatever berth it is
+// told at 6 per second -- so the only way the frame can jump is a berth that moves faster than the
+// bank does. Measured a degree at a time over these viewports, both cameras and the flight paths the
+// model flies, the worst is 1.2 m per degree, where the sideways purchase is bought at the steepest
+// part of the ramp; the band is that with room for a re-tuned airframe, and a step in the law would
+// land an order of magnitude outside it.
+let worstStep = 0;
+let stepAt = '';
+for (const [name, aspect] of VIEWPORTS) {
+  for (const gamma of GAMMAS) {
+    for (const [which, astern] of CAMERAS) {
+      const rig = framing(aspect);
+      let prev = eyeOffset(rig, -MAX_BANK, gamma * DEG, 0, astern * Math.PI);
+      for (let bank = -MAX_BANK + DEG; bank <= MAX_BANK + 1e-9; bank += DEG) {
+        const eye = eyeOffset(rig, bank, gamma * DEG, 0, astern * Math.PI);
+        const step = Math.hypot(eye.x - prev.x, eye.y - prev.y, eye.z - prev.z);
+        if (step > worstStep) {
+          worstStep = step;
+          stepAt = `${name} ${which} at ${(bank * 180 / Math.PI).toFixed(0)} degrees of bank,`
+            + ` flight path ${gamma} degrees`;
+        }
+        prev = eye;
+      }
+    }
+  }
+}
+assert.ok(worstStep <= 1.5,
+  `the berth moves ${worstStep.toFixed(2)} m for one degree of bank (${stepAt}), which is faster than`
+  + ' the eye can be chased after: the camera would read as a jump rather than a move');
 
 // Level flight: the framing is meant to hold the ship at the same place in the picture whatever
 // the viewport is. That invariance is the whole point of solving the rig instead of choosing it.
@@ -137,4 +188,6 @@ assert.ok(portrait > monitor,
 assert.equal(SPAN, 15, 'the budget is sized on the mesh; if the ship changed span, retune it here');
 
 console.log(`framing: ${VIEWPORTS.length} viewports x ${BANKS.length} banks hold the whole`
-  + ` aircraft, and ${SWEEP.length} banks x ${CAMERAS.length} cameras keep a face on the wing`);
+  + ` aircraft, and ${SWEEP.length} banks x ${GAMMAS.length} flight paths x ${CAMERAS.length}`
+  + ` cameras keep a face on the wing -- worst eye travel ${worstTravel.toFixed(1)} m,`
+  + ` ${worstLeftTravel.toFixed(1)} m of it in a left turn`);
