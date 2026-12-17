@@ -1292,7 +1292,16 @@ void main() {
   vec3 n = normalize(vNormal);
   float lam = max(dot(n, uSun), 0.0);
   vec3 lit = col * (0.42 + 0.66 * lam * vec3(1.04, 0.98, 0.9));
-  lit += vec3(0.06, 0.09, 0.13) * (0.5 + 0.5 * n.y);
+  // The sun is not the only thing in the sky, and for the surfaces it is not on that shows. A
+  // glider's shaded side is lit by the dome above it and the fields below it, and those are
+  // different colours: the first is the blue the sky pass paints, the second is grass light with a
+  // green cast. One lobe for both -- which is what this was -- left every down-facing surface of
+  // the aircraft at its ambient, and a hard turn *away* from the chase eye shows nothing but
+  // down-facing surfaces: the wing became a dark blade on a bright field, silhouette by arithmetic.
+  const float SKY_BOUNCE = 0.13;
+  const float FIELDS_BOUNCE = 0.20;
+  float facing = 0.5 + 0.5 * n.y;
+  lit += vec3(0.46, 0.58, 0.78) * SKY_BOUNCE * facing + vec3(0.62, 0.66, 0.42) * FIELDS_BOUNCE * (1.0 - facing);
   // Sun-shading a sixteen-sided translucent tube gives sixteen vertical bars of alternating
   // brightness, which at two kilometres is a bundle of orange columns rather than a mark. What a
   // beacon is made of is light, so the marker asks to skip the lighting and keep only the fog.
@@ -1588,8 +1597,12 @@ function gliderMesh() {
         tint, [0, 1, 0]);
       quad([ah, a.y + a.t, az], [a.te, a.y + a.t, az], [b.te, b.y + b.t, bz], [bh, b.y + b.t, bz],
         tint === RED ? RED : AILERON, [0, 1, 0]);
+      // Red outboard on the belly as well as the deck, for the same reason the deck is: the wing's
+      // end is what a flattening view must not be allowed to eat, and in a turn away from the chase
+      // eye it is the underside that faces it. A pale blade is legible; a pale blade with a warm end
+      // says how long the wing is.
       quad([a.le, a.y - a.t, az], [a.te, a.y - a.t, az], [b.te, b.y - b.t, bz], [b.le, b.y - b.t, bz],
-        UNDERSIDE, [0, -1, 0]);
+        tint === RED ? RED : UNDERSIDE, [0, -1, 0]);
       quad([a.le, a.y - a.t, az], [a.le, a.y + a.t, az], [b.le, b.y + b.t, bz], [b.le, b.y - b.t, bz],
         WHITE, [-1, 0, 0]);
       quad([a.te, a.y - a.t, az], [a.te, a.y + a.t, az], [b.te, b.y + b.t, bz], [b.te, b.y - b.t, bz],
@@ -2317,10 +2330,20 @@ export function createRenderer(canvas, heightmap) {
     // after the cloud pass, which writes depth, so a glider behind a cumulus is behind it. The
     // livery is the only information: at 4 km a sailplane is a dozen pixels either way, and the
     // one thing the frame has to answer without a panel is "is that mine".
-    /** Yours: a white sailplane, dark canopy, red wingtips. */
+    /**
+     * Yours: a white sailplane, dark canopy, red wingtips, pale belly.
+     *
+     * The belly is a paint decision rather than a shade of the same white. Half the turns this game
+     * is played in put the chase eye -- which hangs left, on the sun side -- in front of the
+     * underside instead of the deck, and at 0.36 the old slate could only ever arrive as its
+     * ambient: the aircraft went into silhouette on a bright field in the turns, which is where a
+     * cross-country is spent. Real sailplanes are painted pale underneath for the same reason a
+     * tow pilot has to see one, and this one still stands off the deck (0.82 against 0.93), so the
+     * two surfaces stay two surfaces when the wing comes edge-on.
+     */
     const SHIP_LIVERY = new Float32Array([
       0.93, 0.93, 0.95, 0.16, 0.17, 0.2, 0.78, 0.30, 0.16,
-      0.36, 0.40, 0.47, 0.62, 0.62, 0.66, 0, 0, 0,
+      0.82, 0.81, 0.74, 0.62, 0.62, 0.66, 0, 0, 0,
     ]);
     /** The other one: red hull, pale tips. Chosen against the sky it is seen in rather than
      *  against the palette -- a white glider at 3 km is the colour of the horizon haze, and a red
