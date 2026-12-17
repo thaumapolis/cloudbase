@@ -24,7 +24,7 @@ import { createRenderer } from './render.js';
 import { taskOfDay, activeMark, distanceTo, advance, heightNeeded, completedDistance } from './task.js';
 import { fly, pilotBook } from './pilot.js';
 import { clamp, rng, wrapAngle } from './util.js';
-import { SPAN, eyeOffset, framing, levelUp, wingView } from './cam.js';
+import { aimOffset, SPAN, eyeOffset, framing, levelUp, wingView } from './cam.js';
 import { TREND, Trace, Trend } from './trend.js';
 import { Tone, toneHz } from './tone.js';
 import { Trail, trailStrength } from './trail.js';
@@ -277,10 +277,15 @@ export function launch(day) {
 // --- camera -------------------------------------------------------------
 // The rig -- how far back, how far to the side, where the camera aims -- is `cam.js`'s, because it
 // is solved from the shape of the viewport rather than chosen, and `src/cam.js` carries the
-// derivation. What lives here is the lag: the eye chases the heading. The frame does not chase the
-// bank -- it stays level with the world, which is what keeps the horizon worth reading against.
+// derivation. What lives here is the lag: the eye chases the heading and the flight path. The frame
+// does not chase the bank -- it stays level with the world, which is what keeps the horizon worth
+// reading against -- and the smoothing below is what stops the frame rocking with the pitch mode.
 const cam = {
   x: 0, y: 0, z: 0, cx: 0, cy: 0, cz: 0, psi: 0, ready: false, aspect: 16 / 9,
+  /** The flight path the rig is flown along, radians, smoothed with the heading for the same reason:
+   * the aircraft's own pitch mode runs at about a hertz, and a frame hung off the raw angle would
+   * rock at exactly the frequency the short-period damping is there to remove. */
+  gamma: 0,
   /** Where the player has asked for the eye: 0 behind the ship, 1 ahead of it. */
   asternWant: 0,
   /** How far the eye has actually swung, 0 to 1. Blended rather than switched because the way round
@@ -302,9 +307,13 @@ const cam = {
 function camAnchor(g) {
   const rig = framing(cam.aspect);
   // Turning the berth through half a circle is the whole of the look-back view, and it is the only
-  // thing about the rig that changes. The law in `eyeOffset` reads the bank, the flight path and the
-  // eye's own side off the geometry, so there is nothing here to turn over along with it.
-  const o = eyeOffset(rig, g.bank, g.gamma, g.heading, cam.psi + cam.astern * Math.PI);
+  // thing about the rig that the camera's own state changes. The berth reads the smoothed flight path
+  // and never the bank: the frame pivots on an aim sixty metres of air away, so an eye that moved with
+  // the roll would sweep the whole picture -- measured, 5.3 m of eye and 156 px of sky for one degree
+  // of right bank -- while an eye that moves with the flight path takes the frame with the aircraft,
+  // which is the one thing the frame is meant to show. Both the anchor and `camView`'s aim read the
+  // same `cam.gamma`, or the line of sight would pitch twice as hard as the eye.
+  const o = eyeOffset(rig, g.bank, cam.gamma, g.heading, cam.psi + cam.astern * Math.PI);
   return [g.x + o.x, g.alt + o.y, g.z + o.z];
 }
 
@@ -312,6 +321,7 @@ function camAnchor(g) {
 function camInit() {
   const g = need(world.glider, 'flight');
   cam.psi = g.heading;
+  cam.gamma = g.gamma;
   const a = camAnchor(g);
   cam.x = a[0];
   cam.y = a[1];
@@ -329,6 +339,10 @@ function camStep(dt) {
   // then photographs a needle bisecting the frame, which is how the last screenshot review read.
   // At 42 m the whole planform is in shot and still close enough to see the bank in the wings.
   cam.psi += wrapAngle(g.heading - cam.psi) * (1 - Math.exp(-2.6 * dt));
+  // The pitch the camera follows is the flight path, at the heading's rate: cruise to a dive is
+  // seconds, which this tracks, and the phugoid and the short period are the frame's own motion
+  // rather than something it has to chase. `camView` aims along the same smoothed angle.
+  cam.gamma += (g.gamma - cam.gamma) * (1 - Math.exp(-2.6 * dt));
   // About a second to come about: slow enough to read as the camera moving, quick enough not to feel
   // like a page turn. It rides the rig's own clock, so a pose arrives at the same view however long
   // the screenshot round trip takes.
@@ -350,13 +364,17 @@ function camView() {
   // is the framing's one free parameter: `cam.js` spends it on putting the ship at a fixed
   // fraction across the picture, which is why the ship neither slides off a portrait screen nor
   // crowds the middle of a wide one.
-  // Aimed along the line the ship is flying, which when the eye has come about is *behind* it: the
-  // ship keeps the same place in the picture either way, and the sky it has already crossed takes up
-  // the rest of the frame.
+  // Aimed along the line the ship is flying -- the same leg the eye sits back on, which when the eye
+  // has come about points *behind* it -- so the ship keeps the same place in the picture either way,
+  // and the sky it has already crossed takes up the rest of the frame. The leg carries the flight
+  // path, so pushing over takes the frame with the aircraft and the horizon climbs it: the line of
+  // sight is not held level while the eye is lifted, which is the alternative that walks the ship out
+  // of the bottom of the picture. See `aimOffset`.
   const yaw = g.heading + cam.astern * Math.PI;
-  const cx = g.x + Math.cos(yaw) * rig.ahead;
-  const cy = g.alt + rig.aimRise;
-  const cz = g.z + Math.sin(yaw) * rig.ahead;
+  const aim = aimOffset(rig, cam.gamma, g.heading, yaw);
+  const cx = g.x + aim[0];
+  const cy = g.alt + aim[1];
+  const cz = g.z + aim[2];
   cam.cx = cx; cam.cy = cy; cam.cz = cz;
   const dx = cx - cam.x;
   const dy = cy - cam.y;

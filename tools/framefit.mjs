@@ -22,7 +22,7 @@
  * angles the sailplane actually flies: a glide, level, and a climb.
  */
 import { perspective, lookAt, multiply } from '../src/mats.js';
-import { SPAN, eyeOffset, framing } from '../src/cam.js';
+import { aimOffset, SPAN, eyeOffset, framing } from '../src/cam.js';
 
 const DEG = Math.PI / 180;
 const NEAR = 12;
@@ -49,7 +49,7 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   const yaw = astern * Math.PI;
   const o = eyeOffset(f, bank, gamma, 0, yaw);
   const eye = [o.x, o.y, o.z];
-  const aim = [f.ahead * Math.cos(yaw), f.aimRise, f.ahead * Math.sin(yaw)];
+  const aim = aimOffset(f, gamma, 0, yaw);
   const dx = aim[0] - eye[0];
   const dy = aim[1] - eye[1];
   const dz = aim[2] - eye[2];
@@ -137,7 +137,12 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   // the other side, reports a level wing as 0 rather than as 180.
   if (line > 90) line -= 180;
   if (line <= -90) line += 180;
-  return { rig: f, centre, left, right, span, graze, line, lean, lift: o.lift,
+  // Where the horizon sits, as a fraction of the frame's half-height. Its *lean* is one promise and
+  // its *height* is another, and the second is the one that was broken: the eye is 30 m from the point
+  // the frame pivots on, so an eye that moves with the bank lifts the whole picture -- horizon, clouds,
+  // fields -- by about a degree per half metre travelled. Fixed here, whatever the bank:
+  // `tests/framing.test.mjs` holds the spread across a bank sweep to a hair.
+  return { rig: f, centre, left, right, span, graze, line, lean, horizonY: (ha.y + hb.y) / 2,
     reach: Math.max(tip(left), tip(right)) };
 }
 
@@ -172,7 +177,7 @@ const VIEWPORTS = [
 ];
 
 if (process.argv[1].endsWith('framefit.mjs')) {
-  console.log('viewport              aspect  back   side   ahead   centre x/y    tips x        span  reach  graze  lift');
+  console.log('viewport              aspect  back   side   ahead   centre x/y' + '    tips x        span  reach  graze  horizon   line');
   // 28 degrees is where a rig that keeps the eye still puts the eye in the wing's own plane, and a
   // glide of 5 degrees brings that fault down to about 20, so the table has to show both. The
   // look-back rows are the same question with the eye over the other wing.
@@ -187,7 +192,8 @@ if (process.argv[1].endsWith('framefit.mjs')) {
         + `${r.rig.ahead.toFixed(1).padStart(6)}  `
         + `${n(r.centre.x)}${n(r.centre.y)}  ${n(r.left.x)}${n(r.right.x)}  `
         + `span ${r.span.toFixed(3)} reach ${r.reach.toFixed(3)}`
-        + ` graze ${r.graze.toFixed(1).padStart(5)} lift ${r.lift.toFixed(1).padStart(5)}m`);
+        + ` graze ${r.graze.toFixed(1).padStart(5)} horizon ${r.horizonY.toFixed(4)}`
+        + ` line ${r.line.toFixed(1).padStart(5)}`);
     }
   }
 }

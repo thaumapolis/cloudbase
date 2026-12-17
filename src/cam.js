@@ -69,8 +69,32 @@ export const TANX_MIN = 0.30;
  * the field was fixed in the first place. This keeps that promise with the field free to move: at
  * the base field it reproduces the old slope of 0.0467 exactly, because it is that number divided
  * by `tan(FOVY/2)`.
+ *
+ * Pinned to the viewport and to the roll. It is not pinned to the flight path, and does not want to
+ * be: the eye rides the aircraft's pitch, so the horizon climbs as the sailplane descends -- 0.077 of a
+ * half-height level, 0.11 at the days' median glide, 0.28 at -7 degrees -- and the frame that refused
+ * to move was hiding the flight path rather than reporting it. `eyeOffset` carries the measurements and
+ * the alternative that was rejected for putting the ship out of the picture.
  */
 export const HORIZON_FRAC = 0.0801;
+/**
+ * The most descent, in radians, the camera follows with the aircraft. Past it the frame stops short and
+ * keeps the sky.
+ *
+ * Following the flight path all the way is honest and has a limit: a spiral at 194 km/h -- what ten
+ * seconds of held aileron with the stick otherwise neutral settles into, which is the pose
+ * `tools/capture.mjs` photographs as `turn` -- flies its descent at about 28 degrees, and at that angle
+ * the horizon is off the top of the frame. A frame of nothing but fields, in a game flown to find
+ * cumulus, is not what the rule about riding the pitch was bought for.
+ *
+ * -15 degrees leaves the whole envelope the two flown days report unclamped -- median glide -1.4, fifth
+ * percentile -7 and -10.4, so nothing a cross-country is flown at ever touches it -- and holds the
+ * painted horizon at 0.54 of a half-height on a 16:9 frame and 0.49 on a phone held upright even in the
+ * spiral: a sky band a fifth of the frame deep, with the wing still met at 9.6 degrees in level flight
+ * and its flat reached at 25 degrees of bank. Past the clamp the eye stops earning angle, which is the
+ * price of keeping the subject in shot; the wing is still never a hairline.
+ */
+export const FOLLOW_DIVE = -15 * DEG;
 /** How far off the tail the eye sits. Past about this the view is of the ship's side rather than
  *  of it flying away, and the eye is looking across the flight line instead of along it. */
 export const VIEW = 28 * DEG;
@@ -84,45 +108,38 @@ export const TIP = 0.86;
 /** Of that, the share spent on the span rather than on the gap ahead of the ship. */
 export const SPAN_SHARE = 0.72;
 /** Eye height above the ship, as a fraction of the side offset, on a frame at the base field.
- *  Scaled with the field below, because what it really holds is the ship's height in the picture:
- *  `rise / slant` is 0.249 at the base field, and the frame is 14.2 degrees taller on a phone. */
+ *
+ * Scaled with the field below, because one thing it holds is the ship's height in the picture:
+ * `rise / slant` is 0.249 at the base field, and the frame is 14.2 degrees taller on a phone.
+ *
+ * The other thing it holds is where the wing goes edge-on, because the eye meets the wing's own plane
+ * at `atan(RISE_OF_SIDE)` of bank -- 27.9 degrees, about 20 in a 3 degree cruise glide -- and no rig
+ * behind and to one side of a 15 m wing avoids meeting it somewhere: the plane turns through 71.6
+ * degrees either way, so the only berth that never meets it sits within 18.4 degrees of the vertical
+ * over the ship. What raising it buys is therefore bank angle, and what it costs is the composition,
+ * since the horizon is pinned (`HORIZON_FRAC`) and an eye that rides higher above the wing has to look
+ * down at the ship from further under that line. Both sides were measured, across the eight viewports,
+ * both cameras and the four flight paths:
+ *
+ *   - 0.53, what ships: never below 11.8 degrees of angle anywhere in the -13 to +7 band of flight
+ *     paths the days are flown at, the flat of the wing reached at 27.5 degrees of bank, the belly back
+ *     above 13.2 past 60 degrees, and the ship's centre between minus 0.359 and minus 0.349 of the
+ *     half-height;
+ *   - 0.60: 13.2 degrees worst, the flat at 30.5, the belly down to 12.0, the centre at minus 0.41 --
+ *     and on a 390x844 phone the aircraft moves down into the caption pill, which is what
+ *     `tools/capture.mjs` measures for and refused: five of the ship's nine sample points under the
+ *     sentence, on the pose whose whole claim is that none of them is clipped;
+ *   - 0.68: 14.8 worst, the flat at 33.8, the belly down to 10.8, the centre at minus 0.48, three
+ *     quarters of the way down the picture, with the ground -- not this game's subject -- taking it.
+ *
+ * Under a berth that rides the flight path these are the whole of the choice: the angle the wing meets
+ * the eye at is `atan(RISE_OF_SIDE)` and nothing else, so buying more of it costs ship height at about
+ * two and a half degrees per seven hundredths of a half-height, and it buys nothing the study asks for
+ * -- 0.53 is already above the full-face angle at every speed and every bank except the crossing
+ * itself. The camera keeps 0.53, and the pill is the binding constraint rather than the wing: it does
+ * not move for anyone, since its own clearance is what the phone frames are laid out against.
+ */
 export const RISE_OF_SIDE = 0.53;
-/** The smallest angle at which the frame may look down on the wing.
- *
- * At zero the wing is edge-on and comes back as a hairline: one half shows its top surface, the
- * other its underside, and neither has a width to read. That is not an extreme attitude. A rig that
- * never moves hangs `RISE_OF_SIDE` of its own lateral offset above the ship, so it meets the wing's
- * own plane at `atan(RISE_OF_SIDE)` -- 27.9 degrees of bank -- and a 3 degree glide, which is this
- * sailplane cruising, tilts the plane up through the eye early enough to bring the fault to about 20,
- * which is a turn anyone makes on the way to a ridge.
- *
- * `observed 2026-12-17`, from renders of one wing at labelled attitudes: 0.2 and 4.2 degrees read as
- * a wire, 6.2 as a thin thing that is still a wing, and from 10.2 upward it has a face with the whole
- * sunlit span on it. Ten is the floor because it is the first of those that does not depend on how
- * close you hold the phone.
- */
-export const GRAZE_MIN = 10 * DEG;
-
-/** The eye's travel allowance for the whole of a turn, as a fraction of the height it is built with.
- *
- * It is a cap on *travel*, not on height, because travel is what the eye has to chase at 6 per second
- * and what the picture is drawn from. Travel is also the honest name for the sideways cost: the
- * normal the eye climbs along is tilted by the bank, so metres of climb and metres of slide along the
- * wing are the same metres counted twice -- which is why a purse spent on height alone still kept the
- * eye within reach of the flight line, and why spending it on slide alone put it there.
- *
- * 0.65 is 5.5 m on a 1440x900 frame and 8.3 m on a portrait phone, which is the travel that holds
- * `GRAZE_MIN` to about 25 degrees of right bank and to nowhere at all beyond 45 -- the plane is 6.9 m
- * over the berth by then and the shortfall is 13 m, so the purse is what decides the *shape* of the
- * give-up rather than whether there is one. Measured over the eight viewports, both cameras and the
- * whole bank range: it is spent by 25 degrees of bank on the side the eye hangs on and never touched
- * on the other (a left-hand turn costs 1.0 m at most), and the frame it pays for keeps the furthest
- * wingtip 0.933 of the way to the frame edge against the 0.95 the framing test holds. Widening it buys
- * the crossing and nothing else: 1.0 still leaves the wing flat through the middle of a right turn.
- */
-export const LIFT_OF_RISE = 0.65;
-
-
 /**
  * The two directions the wing stands off from the ship, in world axes.
  *
@@ -153,98 +170,128 @@ function wingFrame(bank, gamma, heading) {
 }
 
 /**
- * Where `framing()` wants the eye, before the wing is asked anything of it.
+ * The direction a leg of the rig lies in: the flight path, turned to the horizontal bearing `berth`.
  *
- * Exported because the question "what did the camera pay for the angle it got" has no answer without
- * a baseline, and `tests/framing.test.mjs` is the one place allowed to ask it.
+ * Written as a vector rather than as an angle because one construction serves both legs -- the eye
+ * lies back along it and the aim lies forward along it -- and because the flip that turns the chase
+ * view into the look-back view has to land on the vertical component too. A berth come about is the
+ * mirrored view, where an eye *ahead* of a descending ship has to come down with the flight path
+ * rather than stay above it, which is the one thing a construction that pitched only the horizontal
+ * pair would get silently, expensively wrong: it would put the eye further under the wing the faster
+ * the aircraft flew.
  *
- * @param {{back: number, side: number, rise: number}} rig
- * @param {number} berth radians; the smoothed heading, plus pi when the eye has come about
- * @returns {number[]} the eye's offset from the ship, world axes
+ * @param {number} berth horizontal bearing of the leg, radians; the heading, plus pi for the
+ *   look-back eye
+ * @param {number} gamma radians, flight-path angle, up positive
+ * @param {number} heading radians, the ship's own
+ * @returns {number[]} unit vector, world axes
  */
-export function berthOffset(rig, berth) {
-  const c = Math.cos(berth);
-  const s = Math.sin(berth);
-  return [-c * rig.back + s * rig.side, rig.rise, -s * rig.back - c * rig.side];
+function legDir(berth, gamma, heading) {
+  const cg = Math.cos(Math.max(gamma, FOLLOW_DIVE));
+  const sg = Math.sin(Math.max(gamma, FOLLOW_DIVE));
+  return [cg * Math.cos(berth), sg * Math.cos(berth - heading), cg * Math.sin(berth)];
 }
 
 /**
- * Where the eye sits relative to the ship: the berth `framing()` asks for, moved the shortest
- * distance that keeps a face on the wing.
+ * Where the eye sits relative to the ship: the berth `framing()` asks for, pitched with the flight
+ * path and moved not at all by the bank.
  *
- * The berth is a horizontal offset -- back along the smoothed heading, out to one side, up by `rise`
- * -- and the wing plane runs through the ship, so what buys the angle is the eye's clearance from that
- * plane, measured along its normal. Perpendicular is the one direction that leaves the distance
- * measured *within* the plane untouched: with `run` the distance from the foot of the perpendicular to
- * the further tip, the wing reads at `atan(perp / run)`, the clearance a face is worth is
- * `run tan(GRAZE_MIN)`, and the shortfall is the travel. Both tips lie in the plane and share `perp`,
- * so the further one is the binding tip and the first to go dark. And `up` is a unit vector, so a
- * metre travelled along it is exactly a metre of clearance: the whole law is one subtraction, which it
- * was not while part of the shortfall was being bought sideways -- sideways moves `run`, and that is
- * why this used to need a second pass.
+ * Two axes, treated differently on purpose, because the frame pivots on an aim sixty metres of air
+ * away and an eye that travels is a picture that travels with it.
  *
- * There is no sideways purchase, and there is no second opinion about which side of the wing to look
- * at. Clearance is signed: above the plane the frame gets the sunlit top surface, below it the belly,
- * and both are pictures. The eye commits to the top while any part of the shortfall is within the
- * `LIFT_OF_RISE` purse, and once the berth itself is a whole `GRAZE_MIN` under the wing it buys
- * nothing at all, because from there the belly is already the better frame and climbing out of it only
- * brings the eye nearer the flat of the wing. The commit is the point. A law that instead bought
- * whichever face was nearer would flip sides where the two are equal -- at the berth's own crossing of
- * the plane -- and the eye would jump the whole purse in one degree of bank.
+ * The **roll** is answered by holding the eye still. The wing's own plane runs through the ship and
+ * turns with it, so the angle the frame meets it at -- `atan(perp / run)`, `perp` the eye's signed
+ * clearance and `run` the distance to the further tip measured within the plane -- is a fact about the
+ * bank, and no eye position changes it without moving everything else in the picture by the same
+ * amount. The berth reads the bank only to report the angle it delivers.
  *
- * What that gives up is a face through the crossing, and the crossing is not the camera's to avoid.
- * The wing plane turns with the aircraft and the eye hangs behind and to one side of it, so banked
- * toward the side the eye is on the plane drops away and nothing is owed, and banked away from it the
- * plane sweeps up through the eye: with `RISE_OF_SIDE` at 0.53 the berth is undercut from about 25
- * degrees of right bank and is 6.9 m under by 45. Holding `GRAZE_MIN` through that needs 13 m of
- * travel where the purse is 5.5, and buying it is what the last law did -- it spent the remainder
- * sliding along the wing, put the eye on the flight line by 20 degrees of bank, and
- * `observed 2026-12-17`, from the operator: "camera behaves correctly when turning left, but moves way
- * further than it should when turning right". An eye on the flight line is also the worst place to
- * stand: it looks down the fuselage, wing and tailplane and fin arrive as one cross of hairlines, and
- * the aircraft slides half a frame across the screen getting there. The other way out -- `rise` three
- * times `side`, which is what holding the top surface to 72 degrees of bank actually costs -- looks
- * down on the ship from 30 degrees and pushes the cumulus, which is the thing the game is flown to
- * find, out of the top of the frame.
+ * The **pitch** is answered by going with the aircraft: the back leg lies along the flight path rather
+ * than along the horizon, which makes that clearance `rise x cos gamma` and takes the airspeed out of
+ * the instrument. The angle matters because the days say this is where the aircraft lives: 10,739
+ * samples of the two flown days put the median glide at -1.4 degrees and the fifth percentile at -7
+ * and -10. Measured on the projected frame over the eight viewports and both cameras, worst first:
  *
- * So the frame holds `GRAZE_MIN` to about 25 degrees of right bank, thins through the crossing, and
- * hands over to the belly, which is the honest picture of a sailplane seen from behind and below and a
- * better one the sooner the camera stops fighting for the top. Measured on a 1440x900 frame at the
- * glide the model flies, the delivered angle is 10.1 degrees level, 7.2 at 25 degrees of bank, 2.0
- * under the flat at 37, 8.9 under at 45 -- which is the bank a thermal circle is flown at -- and 19.9
- * under at 72, and the eye travels 5.5 m getting there, 8.5 on a portrait phone and 1.0 anywhere in a
- * left-hand turn. The law that chased the top surface held 10.1 to 10.9 degrees across that same
- * range, and paid 19.3 m of travel for it against these 5.5 -- 25.4 on a portrait phone -- arriving at
- * the flight line, where the aircraft stops reading as an aircraft, by 20 degrees of bank. A face
- * through the crossing costs 13 m of travel and there is no cheaper one, so what was decided is that
- * the face is not worth the camera leaving the aircraft it was assigned. The crossing is seven degrees
- * of bank wide, and `tests/framing.test.mjs` holds it to being a crossing rather than a plateau.
+ *   - the level leg, which lost `back x sin gamma` of clearance: 12.5 degrees of angle in level flight
+ *     and level flight path, 9.4 at a 4 degree glide, 6.2 at -8 -- the render study's "a thin thing
+ *     that is still a wing" -- 3.0 at -12, and -5.0 at -22, the eye under the wing while the aircraft
+ *     flies level at the speed the glide computer asked for. The crossing then wandered between 5 and
+ *     33 degrees of bank depending on how fast the ship was going;
+ *   - the flight-path leg: 11.8 degrees worst over the whole -13 to +7 band, and the angle a given
+ *     bank delivers moves by 2.4 degrees across that band against 17.5 before. The crossing sits at
+ *     27.5 degrees of bank and does not know what the airspeed is.
+ *
+ * Asking the camera to buy the roll angle anyway is what put the sky in motion. The law replaced at the
+ * same time climbed the eye along the wing's normal, by as much as 0.65 of `rise`, to hold the sunlit
+ * top surface at a fixed angle whatever the bank, and paid a degree of picture for every half metre
+ * travelled. Measured off the projected frame with one frozen world and only the bank moved
+ * (`/tmp/agent/lodex/berth`, 2026-12-17):
+ *
+ *   - desktop 1440x900 -- the eye rose 5.3 m by 15 degrees of right bank, and the painted horizon
+ *     moved 156 px up a 900 px frame, which is 10.4 degrees;
+ *   - phone 390x844 -- the eye rose 7.3 m by 20 degrees and the horizon moved 97 px, 7.8 degrees;
+ *   - the cost was lopsided, because the wing plane only sweeps up through an eye rolling *away* from
+ *     it: left turns paid 1.6 m and 23 px where right turns paid 5.3 m and 156 px;
+ *   - and it was not even monotone. Portrait horizon height by right bank: 0.088 level, 0.316 at 20
+ *     degrees, 0.073 at 45. The horizon climbed a third of the frame and came back down again as the
+ *     turn tightened.
+ *
+ * That is the whole of the operator's report: "moves way further than it should when turning right",
+ * and once the frame had stopped rolling with the ship as well, "the sky tilts with the plane". The
+ * horizon is the instrument the bank is read against, and the camera was knocking it about by a tenth
+ * of a frame every time the stick moved while the panel beside it stayed square.
+ *
+ * What the pitch half costs is the horizon's *height*, and it is the cheaper of the two ways to pay.
+ * Measured on the projected frame, the painted horizon sits 0.077 of a half-height above the centre in
+ * level flight, 0.11 at the -1.4 degree median glide, 0.28 at -7, 0.46 at -13 and 0.78 in a -23 degree
+ * dive: the ground takes the picture because the aircraft is looking at the ground, which is the one
+ * fact about the flight path the pinned frame could not show. Holding the line of sight level instead
+ * while lifting the eye to keep the wing in view was measured too, and it walks the ship's centre from
+ * minus 0.36 to minus 0.98 of a half-height between level flight and a steep glide -- the aircraft out
+ * of the bottom of its own picture. The bank still moves the horizon by nothing at all.
+ *
+ * What no berth behind and to one side of a 15 m wing avoids is the crossing itself: the frame meets
+ * the wing's plane at `atan(RISE_OF_SIDE)`, and the only lever on it is the eye's height-to-side ratio,
+ * which `RISE_OF_SIDE` documents against the caption pill. So the crossing stays, at 28 degrees of
+ * bank, everywhere. What a player is shown through those few degrees is a sailplane seen along its
+ * wing, which is the picture a chase plane gets, and the bank stays readable because the thing that
+ * carries it is the wing's projected *line*, and that line is longest exactly where it is thinnest.
+ * `tests/framing.test.mjs` holds both halves: the painted horizon does not move with the bank at all,
+ * and the thinning is a crossing a few degrees wide rather than a plateau of wire.
  *
  * @param {{back: number, side: number, rise: number}} rig the framing for this viewport
  * @param {number} bank radians @param {number} gamma radians
  * @param {number} heading radians, the ship's own
  * @param {number} berth radians, the camera's smoothed heading plus pi when it has come about
- * @returns {{x: number, y: number, z: number, lift: number, graze: number}} the offset, how far it was
- *   moved to get there, and the angle it delivers -- the last two are what `tools/framefit.mjs` and
- *   `tests/framing.test.mjs` hold against the frame the renderer would paint.
+ * @returns {{x: number, y: number, z: number, graze: number}} the offset, and the angle it delivers
+ *   -- the last of which is what `tools/framefit.mjs` and `tests/framing.test.mjs` hold against the
+ *   frame the renderer would paint
  */
 export function eyeOffset(rig, bank, gamma, heading, berth) {
-  const { up } = wingFrame(bank, gamma, heading);
-  const berth0 = berthOffset(rig, berth);
-  const free = wingView(berth0, bank, gamma, heading);
-  // A face, in metres of clearance, at the distance the berth is seeing from.
-  const need = free.run * Math.tan(GRAZE_MIN);
-  // Out of the purse, and only as far as the plane's own angle leaves worth having: `need + perp` is
-  // the travel that would leave the eye as far under the wing as the berth already is, so when that is
-  // spent the belly has the better of it and the eye stays where it was built.
-  const climb = Math.min(Math.max(0, need - free.perp), LIFT_OF_RISE * rig.rise,
-    Math.max(0, need + free.perp));
-  const o = [berth0[0] + climb * up[0], berth0[1] + climb * up[1], berth0[2] + climb * up[2]];
-  return {
-    x: o[0], y: o[1], z: o[2],
-    lift: climb,
-    graze: wingView(o, bank, gamma, heading).graze,
-  };
+  const d = legDir(berth, gamma, heading);
+  const c = Math.cos(berth);
+  const s = Math.sin(berth);
+  const o = [-rig.back * d[0] + s * rig.side, rig.rise - rig.back * d[1],
+    -rig.back * d[2] - c * rig.side];
+  return { x: o[0], y: o[1], z: o[2], graze: wingView(o, bank, gamma, heading).graze };
+}
+
+/**
+ * Where the frame aims, relative to the ship: the same leg the eye sits back on, run forward.
+ *
+ * The aim rides the flight path with the eye, and that is what keeps the two promises apart instead of
+ * trading them: the *roll* of the picture is held by `levelUp` and never moves, and the *height* of the
+ * horizon goes with the aircraft's flight path because the eye went with it. Solving the aim against a
+ * pinned horizon instead -- holding the line of sight level while lifting the eye to keep the wing in
+ * view -- was measured, and it walks the ship's centre from minus 0.36 to minus 0.98 of a half-height
+ * between level flight and a steep glide: the aircraft leaves the bottom of the picture.
+ *
+ * @param {{ahead: number, aimRise: number}} rig the framing for this viewport
+ * @param {number} gamma radians @param {number} heading radians @param {number} berth radians
+ * @returns {number[]} the aim point's offset from the ship, world axes
+ */
+export function aimOffset(rig, gamma, heading, berth) {
+  const d = legDir(berth, gamma, heading);
+  return [rig.ahead * d[0], rig.aimRise + rig.ahead * d[1], rig.ahead * d[2]];
 }
 
 /**
@@ -253,7 +300,7 @@ export function eyeOffset(rig, bank, gamma, heading, berth) {
  *
  * Exported because the offset the solver arrives at and the offset the frame ends up with are two
  * different things -- the eye is smoothed towards its berth, and clamped off the ground -- and the
- * only way to hold the painted frame to `GRAZE_MIN` is to measure the angle off where the eye is.
+ * only way to know what angle the painted frame is showing is to measure it off where the eye is.
  * `tools/capture.mjs` does exactly that on the turn pose.
  *
  * @param {number[]} o the eye's offset from the ship, world axes
