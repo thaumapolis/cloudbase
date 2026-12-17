@@ -54,13 +54,18 @@ const POSES = [
   // frame is asked to prove is that the birds are here, and painted as a flock.
   //
   // The one stand-off is 100 m, chosen by photographing the same knot at 90, 130, 150, 220, 300, 400,
-  // 550 and 700 m rather than by arithmetic, and the measurement is the surprising part: the ink the
-  // flock puts on the frame *saturates* with range (0.16 per cent at 90 m, 0.10 at 130-220, 0.17 at
-  // 400 and beyond) because a drawn swift sits on `render.js`'s `BIRD_FLOOR` -- past about 190 m its
-  // projected span stops shrinking, so backing away only packs the same marks into a smaller angle
-  // while the birds stop reading as animals. Under 190 m the mark grows as 1/range and the birds become
-  // birds: at 100 m a swift is some 30 px of swept wing, and the frame holds the swarm, the column it
-  // stands in, and the airfield under all of it, which is the story the caption tells.
+  // 550 and 700 m rather than by arithmetic, and it is still the right choice for the reason it was
+  // chosen then: under about 190 m the mark grows as 1/range and the birds become birds -- at 100 m a
+  // swift is some 30 px of swept wing -- and the frame holds the swarm, the column it stands in, and
+  // the airfield under all of it, which is the story the caption tells.
+  //
+  // What has changed underneath the choice is the far end. This comment used to record that the ink
+  // the flock puts on the frame *saturates* with range -- 0.16 per cent at 90 m, 0.17 at 400 and
+  // beyond, because the footprint was held open and the ink was not priced -- which made a flock at
+  // three kilometres paint as hard as one at a hundred metres, and made a two-kilometre flock look like
+  // grit that never moved. `Flock.fill` now divides the ink by the square of the magnification the
+  // floor applies, and the same subtraction measures 0.14 per cent at 100 m, 0.04 at 300, 0.02 at 700
+  // and 0.01 at 1500: the flock is a near instrument, which is what a swift is.
   { name: 'knot', width: 1440, height: 900, seconds: 180, knot: [100],
     claim: 'a knot of swifts marking the lift, near enough to read as a flock, saying so' },
   { name: 'portrait', width: 390, height: 844, dsf: 2, touch: true, seconds: 10,

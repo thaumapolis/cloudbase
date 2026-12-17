@@ -17,7 +17,8 @@
 import assert from 'node:assert/strict';
 import { FIELD, generateHeightmap, heightAt } from '../src/terrain.js';
 import { START_HOUR, Sky, sunAt } from '../src/sky.js';
-import { CEILING, Flock, GLIDE_SINK } from '../src/birds.js';
+import { BIRD_FLOOR, BIRD_FLOATS, CEILING, Flock, GLIDE_SINK } from '../src/birds.js';
+import { framing } from '../src/cam.js';
 import { rng } from '../src/util.js';
 
 const DAY_SEED = 20261211;
@@ -89,6 +90,7 @@ let blown = 0;
 let emptied = 0;
 /** How deep the drawn stroke goes, and how many frames a beat takes. Reported with the rest. */
 let strokeBottom = 0;
+let inkFootprint
 let beatFrames = 0;
 {
   const settled = day();
@@ -192,12 +194,12 @@ let beatFrames = 0;
   beating.warm(noon, 420);
   const b = beating.birds.find((x) => !x.grounded && x.mode !== 'soar');
   assert.ok(b !== undefined, 'nothing in the flock is covering ground, so there is no beat to measure');
-  const stride = 15 * 4;
+  const stride = 15 * BIRD_FLOATS;
   const block = beating.birds.slice(0, beating.birds.indexOf(b)).filter((x) => !x.grounded).length;
-  const out = new Float32Array(beating.vertices * 4);
+  const out = new Float32Array(beating.floats);
   const eye = [b.x + 400, b.alt + 30, b.z - 100];
   /** @param {number} i @returns {number[]} */
-  const at = (i) => { const o = block * stride + i * 4; return [out[o], out[o + 1], out[o + 2]]; };
+  const at = (i) => { const o = block * stride + i * BIRD_FLOATS; return [out[o], out[o + 1], out[o + 2]]; };
   /** The wingtip's height above the shoulder line, in the drawn metres, at a given phase. */
   const vHeight = (phase) => {
     b.phase = phase;
@@ -242,10 +244,63 @@ let beatFrames = 0;
   beatFrames = Math.round((Math.PI * 2) / worstStep);
 }
 
+// The ink law: how much of a distant swift the frame is allowed to show.
+//
+// Holding a bird's footprint open is right -- a mark under a pixel is rasterized by where it lands,
+// which is half of the report that the flock flickered instead of flying -- but it magnifies the
+// silhouette, and the ink has to fall as the magnification rises or a flock at three kilometres paints
+// as hard as one at a hundred. The law and the numbers are in `Flock.fill`; what is measured here is
+// both ends of it, off the vertices, at the shipped projection (`framing` is the one thing that says
+// what a pixel is).
+{
+  const inkFlock = new Flock(rng(11), height);
+  inkFlock.warm(day(), 300);
+  const b = inkFlock.birds.find((x) => !x.grounded);
+  assert.ok(b !== undefined, 'nothing is airborne, so there is no mark to measure');
+  for (const o of inkFlock.birds) o.grounded = o !== b;
+  const out = new Float32Array(inkFlock.floats);
+  const px1 = 450 / Math.tan(framing(1440 / 900).fovy / 2);
+  const floorPx = 900 * BIRD_FLOOR;
+  /** @param {number} range @returns {{ink: number, span: number}} */
+  const at = (range) => {
+    const nv = inkFlock.fill(out, [b.x + range, b.alt, b.z], px1, floorPx);
+    assert.equal(nv / 15, 1, 'one bird in the air and the flock painted something else');
+    let wide = 0;
+    for (let i = 0; i < nv; i += 1) {
+      for (let j = i + 1; j < nv; j += 1) {
+        wide = Math.max(wide, Math.hypot(
+          out[i * BIRD_FLOATS] - out[j * BIRD_FLOATS],
+          out[i * BIRD_FLOATS + 1] - out[j * BIRD_FLOATS + 1],
+          out[i * BIRD_FLOATS + 2] - out[j * BIRD_FLOATS + 2]));
+      }
+    }
+    return { ink: out[4], span: wide * px1 / range };
+  };
+  const near = at(120);
+  const mid = at(1000);
+  const far = at(2400);
+  inkFootprint = [near, mid, far];
+  assert.equal(near.ink, 1, `a swift 120 m out is painted at ${near.ink.toFixed(2)} of its ink, so a`
+    + ' bird the eye can resolve is being faded as though it could not be');
+  assert.ok(mid.ink < near.ink && far.ink < mid.ink,
+    `ink does not fall with range: 120 m ${near.ink.toFixed(2)}, 1 km ${mid.ink.toFixed(2)},`
+    + ` 2.4 km ${far.ink.toFixed(2)}`);
+  assert.ok(far.ink <= 0.1, `a swift 2.4 km out still carries ${(far.ink * 100).toFixed(0)} per cent`
+    + ' of a near bird\'s ink, and at that range a hundred of them are grit, not a flock');
+  assert.ok(far.span >= floorPx, `a floored bird spans ${far.span.toFixed(2)} px where the floor holds`
+    + ' a metre at ' + floorPx.toFixed(2) + ': the ink is not meant to delete the mark, only price it');
+  // Three metres of bird at the floor, and no more: it is the plate, not the faintness, that reads as
+  // dirt. At the old four pixels to the metre this measured twelve.
+  assert.ok(far.span <= 5, `a floored bird spans ${far.span.toFixed(1)} px at 2.4 km, which is a plate`
+    + ' of grit rather than a mark, whatever its ink says');
+}
+
 console.log(`birds: at least ${worstAirborne} of ${flock.birds.length} airborne across the working afternoon's ${birdSamples} `
   + `samples, ${(onLift * 100).toFixed(0)}% of them in `
   + `air at or over 1 m/s against ${(byChance * 100).toFixed(0)}% for a random place in the same sky; `
   + `one placed in ${sky.bestCore(900).w.toFixed(1)} m/s holds ${(100 * held / blown).toFixed(1)} per cent `
   + `of the distance the wind would have taken it (${held.toFixed(0)} m against ${blown.toFixed(0)} m), `
   + `and a dead sky is empty of them ${emptied} s later; a beating wing holds a V down to `
-  + `${(strokeBottom * 100).toFixed(0)} per cent of its top height over ${beatFrames} frames a stroke`);
+  + `${(strokeBottom * 100).toFixed(0)} per cent of its top height over ${beatFrames} frames a stroke;\n  `
+  + `a swift keeps all of its ink at 120 m, ${(inkFootprint[1].ink * 100).toFixed(0)} per cent of it`
+  + ` at 1 km and ${(inkFootprint[2].ink * 100).toFixed(0)} per cent at 2.4 km, at a ${inkFootprint[2].span.toFixed(1)} px footprint`);

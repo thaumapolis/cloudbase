@@ -114,6 +114,41 @@ const DIHEDRAL = 0.45;
 /** Vertices per bird in `fill`: a body dart and two two-triangle wings. The renderer sizes its buffer
  * from `Flock.vertices`, so this number is stated once. */
 const VERTS_PER_BIRD = 15;
+/**
+ * Floats per vertex: three of position, one of shade, and one of ink. Exported because the renderer
+ * sizes its buffer and states its stride from it.
+ *
+ * The ink is per vertex rather than a uniform because it is one bird's range, not the flock's: see the
+ * law in `fill` and the floor under it.
+ */
+export const BIRD_FLOATS = 5;
+/**
+ * The least a metre of bird may span, as a fraction of the frame's height: 1.2 px at 900, which is a
+ * silhouette three and a half pixels across.
+ *
+ * Owned here rather than by the renderer because it is the other half of the ink law in `fill`:
+ * `render.js` turns it into pixels from the frame's own height and hands it in, and a pair that has to
+ * be argued about together should be argued about in one place.
+ *
+ * A decision about the eye rather than about the animal, and the second one in this file: the
+ * silhouette is already drawn about seven times life size, because at 0.42 m and a kilometre a swift is
+ * a tenth of a pixel here and what has to survive at a kilometre is the mark, because the mark is the
+ * instrument. The floor applies only where the geometry would fall under it, so a bird overhead is
+ * still the size of a bird and one at the edge of sight is a dot rather than nothing. It is also why
+ * the flock cannot be vouched for by comparing one frame of it with another: the marks are a few pixels
+ * of a two-hundredth-of-a-frame cue, and where they land is a matter of rasterization. So
+ * `tools/capture.mjs` measures the cue by taking the colony away and subtracting, and prints what the
+ * flock paints as a percentage of the frame.
+ *
+ * Four pixels to the metre is what it was, and twelve to the bird, which is what laid grit over every
+ * field in a wide frame: a mark twelve pixels across at three kilometres is a plate and not a swift,
+ * and it carried the same ink as one at a hundred metres. That saturation is measured in the note on
+ * the `knot` pose in `tools/capture.mjs` -- 0.16 per cent of the frame at 90 m, 0.17 at 400 and
+ * beyond -- and the pose has been photographed from 100 m ever since because that is the only place
+ * the birds read as animals. With the ink law the far end falls instead of saturating, so the floor
+ * can be what a distant mark actually needs: a few pixels, held open so it cannot crawl.
+ */
+export const BIRD_FLOOR = 0.0013;
 const HOMING = 0.6;
 
 /**
@@ -526,6 +561,11 @@ export class Flock {
     return this.birds.length * VERTS_PER_BIRD;
   }
 
+  /** The same room in floats, which is what a buffer is measured in. */
+  get floats() {
+    return this.vertices * BIRD_FLOATS;
+  }
+
   /** How many are flying, for the readout and the tests. */
   get airborne() {
     let n = 0;
@@ -537,23 +577,37 @@ export class Flock {
    * Write the flock as one triangle soup in world space, so the renderer draws two hundred birds in
    * one call and no bird needs a matrix of its own.
    *
-   * Four floats per vertex: position, and a shade that separates the body from the wing -- light
-   * coming through a wing held above a bird is why a flock seen from below is patchy.
+   * Five floats per vertex: position, a shade that separates the body from the wing -- light coming
+   * through a wing held above a bird is why a flock seen from below is patchy -- and the ink.
    *
-   * `px1` is how many pixels a metre spans one metre from the eye, and `floorPx` is the least a bird
-   * is allowed to span on the screen. Both exist for the same reason as the oversized silhouette: at
-   * the true size a flock over a thermal two and a half kilometres away is a fraction of a pixel, and
+   * `px1` is how many pixels a metre spans one metre from the eye, and `floorPx` is the least a metre
+   * of bird is allowed to span on the screen. Both exist for the same reason as the oversized
+   * silhouette: at the true size a flock over a thermal two and a half kilometres away is a fraction of
+   * a pixel, and
    * a cue you cannot see is not a cue. The floor is applied only where the geometry would otherwise
    * fall under it, so a bird overhead is the size of a bird and one at the edge of sight is the size
    * of a mark. It is a decision about the eye, not about the animal, and the README says so.
+   *
+   * The ink is what the floor now costs. Holding the footprint open does not make the animal bigger:
+   * it magnifies the silhouette by `s` on a side, so the dark the bird really reflects is spread over
+   * s squared times as many pixels, and an honest mark keeps the dark rather than the size --
+   *
+   *     ink = min(1, px1 / (floorPx * range)) ** 2
+   *
+   * which is 1 out to px1 / floorPx, exactly where `render.js` says the projected span stops shrinking
+   * (664 m at a 900 px frame and the shipped field of view), and falls as the square of the range past
+   * it: 0.44 at a kilometre, 0.11 at two, 0.03 at four. Before this the mark kept its full ink all the
+   * way, which is what laid grit over every field in a wide frame -- and, because a sub-pixel mark is
+   * rasterized by where it lands, what made a distant flock appear to flicker rather than fly.
+   * `tests/birds.test.mjs` holds both ends of the curve.
    */
   /**
    * @param {Float32Array} out @param {Vec3} eye @param {number} px1 @param {number} floorPx
    * @returns {number}
    */
   fill(out, eye, px1, floorPx) {
-    if (out.length < this.vertices * 4) {
-      throw new RangeError(`the flock needs ${this.vertices} vertices and was given a buffer for ${out.length / 4}`);
+    if (out.length < this.floats) {
+      throw new RangeError(`the flock needs ${this.vertices} vertices and was given a buffer for ${out.length / BIRD_FLOATS}`);
     }
     // A cursor over floats, so the return value divides it back out at the end.
     let n = 0;
@@ -577,6 +631,7 @@ export class Flock {
         out[n++] = b.alt + (f[1] * ox + uu[1] * oy + rr[1] * oz) * s;
         out[n++] = b.z + (f[2] * ox + uu[2] * oy + rr[2] * oz) * s;
         out[n++] = shade;
+        out[n++] = ink;
       };
       // 3 m across: see the note at the top of this file. The tips rise about the root line and the
       // outer panel moves further than the root, which is what a wing does.
@@ -601,6 +656,9 @@ export class Flock {
       const rise = (ob) => ob * (DIHEDRAL + flap * 0.9);
       const far = Math.hypot(b.x - eye[0], b.alt - eye[1], b.z - eye[2]);
       const s = Math.max(1, floorPx * far / px1);
+      // The share of the held-open footprint this bird's own span really covers. See the law above.
+      const cover = Math.min(1, px1 / (floorPx * far));
+      const ink = cover * cover;
       put(0.95, 0.02, 0, 0.0); put(-0.95, 0.10, -0.20, 0.0); put(-0.95, 0.10, 0.20, 0.0);
       for (const side of [-1, 1]) {
         put(0.22, 0, side * 0.16, 1.0);
@@ -611,6 +669,6 @@ export class Flock {
         put(-0.62, rise(1.5), side * 1.50, 1.0);
       }
     }
-    return n / 4;
+    return n / BIRD_FLOATS;
   }
 }

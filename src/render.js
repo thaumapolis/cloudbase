@@ -27,6 +27,7 @@ import { MAP_SIZE, MAP_SAMPLES, FIELD, riverZ } from './terrain.js';
 import { perspective, lookAt, multiply } from './mats.js';
 import { clamp } from './util.js';
 import { TRAIL_FLOATS, TRAIL_VERTS, trailPx } from './trail.js';
+import { BIRD_FLOOR, BIRD_FLOATS } from './birds.js';
 
 
 /**
@@ -1340,33 +1341,21 @@ void main() {
  * texture, and the whole pass costs less than one cumulus. What they need instead is to read as
  * *animals at a distance*, which is a question about contrast against whatever is behind them -- so
  * the only shading they get is the haze they are seen through, and the haze is the colour of the
- * sky's floor because anything far enough to be fogged is near the horizon line.
+ * sky's floor because anything far enough to be fogged is near the horizon line.  The alpha each
+ * vertex carries is the other half of that: see the ink law in `Flock.fill`.
  */
-/**
- * The least a bird may span, as a fraction of the frame's height: four pixels at 900, three and a half
- * on a phone held upright.
- *
- * A decision about the eye rather than about the animal, and the second one in this file -- the
- * silhouette is already drawn about seven times life size. Both exist because the screen cannot show
- * what a pilot sees: at 0.42 m and a kilometre a swift is a tenth of a pixel here, and the acuity that
- * would resolve it is not the acuity a 900-pixel window has. What has to survive at a kilometre is the
- * mark, because the mark is the instrument. The floor is applied only where the geometry would fall
- * under it, so a bird overhead is still the size of a bird and one at the edge of sight is the size of
- * a dot rather than of nothing -- and it is why the flock cannot be vouched for by comparing a frame
- * with itself: measured by putting the colony back on the ground, the scattered flock changes 0.10 per
- * cent of a 1440x900 frame and a knot changes 3.4, so `tools/capture.mjs` measures the cue that way.
- */
-const BIRD_FLOOR = 0.0045;
-
 const VS_BIRD = `#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in float aShade;
+layout(location = 2) in float aInk;
 uniform mat4 uVP;
 uniform vec3 uCam;
 out float vShade;
+out float vInk;
 out float vFog;
 void main() {
   vShade = aShade;
+  vInk = aInk;
   vFog = clamp(1.0 - exp(-pow(distance(aPos, uCam) / 9500.0, 1.7)), 0.0, 1.0);
   gl_Position = uVP * vec4(aPos, 1.0);
 }`;
@@ -1374,6 +1363,7 @@ void main() {
 const FS_BIRD = `#version 300 es
 precision highp float;
 in float vShade;
+in float vInk;
 in float vFog;
 uniform vec3 uFogGround;
 uniform float uBlind;
@@ -1385,7 +1375,10 @@ void main() {
   // and it is the only reason this shader exists instead of a flat colour.
   vec3 ink = mix(vec3(0.045, 0.050, 0.065), vec3(0.145, 0.150, 0.175), vShade);
   vec3 col = mix(ink, uFogGround, vFog);
-  frag = vec4(mix(col, vec3(0.86, 0.88, 0.92), clamp(uBlind, 0.0, 1.0)), 1.0);
+  // The alpha is the bird's own apparent size, priced by Flock.fill: a swift near enough to cover the
+  // footprint it is drawn at arrives as ink, and one too far away arrives as that much of a mark
+  // rather than a whole mark too big for itself.
+  frag = vec4(mix(col, vec3(0.86, 0.88, 0.92), clamp(uBlind, 0.0, 1.0)), clamp(vInk, 0.0, 1.0));
 }`;
 
 const VS_TRAIL = `#version 300 es
@@ -2167,39 +2160,8 @@ export function createRenderer(canvas, heightmap) {
     }
 
 
-    // --- the flock: where the lift is, with nothing asked of the HUD.
-    if (v.flock !== null && v.flock !== undefined) {
-      if (birdData === null) {
-        birdData = new Float32Array(v.flock.vertices * 4);
-        birdBuf = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, birdBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, birdData.byteLength, gl.DYNAMIC_DRAW);
-      }
-      const nv = v.flock.fill(birdData, eye, (h / 2) / tanY, h * BIRD_FLOOR);
-      if (nv > 0) {
-        gl.useProgram(bird.p);
-        gl.uniformMatrix4fv(bird.u.uVP, false, vp);
-        gl.uniform3f(bird.u.uCam, eye[0], eye[1], eye[2]);
-        gl.uniform3f(bird.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
-        // The flock is at a kilometre, not inside a cumulus with the eye, so it pales rather than
-        // vanishing -- and it has to keep some contrast, because the birds are the thing a pilot in
-        // a cloud is flying *toward*.
-        gl.uniform1f(bird.u.uBlind, clamp(blind * Math.exp(-300 / CLOUD_VIS), 0, 1));
-        gl.bindBuffer(gl.ARRAY_BUFFER, birdBuf);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, birdData.subarray(0, nv * 4));
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 16, 0);
-        gl.enableVertexAttribArray(1);
-        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 12);
-        gl.drawArrays(gl.TRIANGLES, 0, nv);
-        drawn.birdVerts = nv;
-      } else {
-        drawn.birdVerts = 0;
-      }
-    }
-
     // --- the air already flown: the variometer's memory, painted where that air has got to.
-    // It goes here, after the ground and the flock and before the clouds, because it is a marking
+    // It goes here, after the ground and before the clouds, because it is a marking
     // on the world rather than in the HUD: a cloud must be able to hide it, and the ground must
     // hide the part of it that has sunk below the fields.
     if (v.trail !== null && v.trail !== undefined) {
@@ -2335,6 +2297,51 @@ export function createRenderer(canvas, heightmap) {
       drawn.triangles += n * CLOUD_TRIS;
     }
     gl.bindVertexArray(null);
+
+    // --- the flock: where the lift is, with nothing asked of the HUD.
+    //
+    // After the cumulus and next to the gliders, which is where a solid object belongs: this pass
+    // writes depth, and drawn before the piles it punched its marks through them -- a flock standing
+    // in front of a cloud was right, and one standing behind it was drawn anyway. The gliders were
+    // moved behind the cloud pass for that reason months ago and the flock was left where it was,
+    // which is how a bird at 3 m of ink (see `Flock.fill`) came to be able to hide a cumulus: an
+    // almost-invisible mark that still occludes is a wrong-coloured pixel, not a faint animal.
+    if (v.flock !== null && v.flock !== undefined) {
+      if (birdData === null) {
+        birdData = new Float32Array(v.flock.floats);
+        birdBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, birdBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, birdData.byteLength, gl.DYNAMIC_DRAW);
+      }
+      const nv = v.flock.fill(birdData, eye, (h / 2) / tanY, h * BIRD_FLOOR);
+      if (nv > 0) {
+        gl.useProgram(bird.p);
+        gl.uniformMatrix4fv(bird.u.uVP, false, vp);
+        gl.uniform3f(bird.u.uCam, eye[0], eye[1], eye[2]);
+        gl.uniform3f(bird.u.uFogGround, SKY_HORIZON[0], SKY_HORIZON[1], SKY_HORIZON[2]);
+        // The flock is at a kilometre, not inside a cumulus with the eye, so it pales rather than
+        // vanishing -- and it has to keep some contrast, because the birds are the thing a pilot in
+        // a cloud is flying *toward*.
+        gl.uniform1f(bird.u.uBlind, clamp(blind * Math.exp(-300 / CLOUD_VIS), 0, 1));
+        gl.bindBuffer(gl.ARRAY_BUFFER, birdBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, birdData.subarray(0, nv * BIRD_FLOATS));
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, BIRD_FLOATS * 4, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, BIRD_FLOATS * 4, 12);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribPointer(2, 1, gl.FLOAT, false, BIRD_FLOATS * 4, 16);
+        // The ink arrives as alpha. Depth still writes: a bird is an animal with a place in the order,
+        // and the frame has just been painted by the piles it may be standing in front of.
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.drawArrays(gl.TRIANGLES, 0, nv);
+        gl.disable(gl.BLEND);
+        drawn.birdVerts = nv;
+      } else {
+        drawn.birdVerts = 0;
+      }
+    }
 
     // --- the gliders: yours, and the one flying the same course against you.
     //
