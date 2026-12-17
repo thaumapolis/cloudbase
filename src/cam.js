@@ -179,9 +179,10 @@ function wingFrame(bank, gamma, heading) {
  * two turn directions are not the same question, because the eye hangs to one side: banked toward the
  * side the eye is on, the plane drops away from it and nothing is owed, and banked away the plane
  * sweeps up through it. Measured over the bank range at the flight-path angles the model flies, a
- * left-hand turn now moves the chase eye at most 1.2 m, and by 20 degrees of right bank the eye has
- * moved 4.4 m on a monitor where its predecessor had spent 24. At full bank the two are closer --
- * 19 m against 24 -- because looking over a wing that is standing on end costs what it costs.
+ * left-hand turn now moves the chase eye at most 0.7 m anywhere in it, and at 20 degrees of right
+ * bank the eye has moved 5.9 m on a monitor where its predecessor was already holding all 24. At
+ * full bank the two come together -- 19.6 m against 24 on a monitor, 25.8 against 32 on a portrait
+ * phone -- because looking over a wing that is standing on end costs what it costs.
  *
  * Perpendicular to a plane is the one direction that leaves the distance measured *within* it
  * untouched, so with `run` the distance from the foot of the perpendicular to the further tip the wing

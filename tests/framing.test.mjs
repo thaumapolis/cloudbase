@@ -123,7 +123,7 @@ assert.ok(worstLeftTravel <= 2.5,
 // The camera's own smoothing is what keeps the picture steady -- `camStep` chases whatever berth it is
 // told at 6 per second -- so the only way the frame can jump is a berth that moves faster than the
 // bank does. Measured a degree at a time over these viewports, both cameras and the flight paths the
-// model flies, the worst is 1.2 m per degree, where the sideways purchase is bought at the steepest
+// model flies, the worst is 1.1 m per degree, where the sideways purchase is bought at the steepest
 // part of the ramp; the band is that with room for a re-tuned airframe, and a step in the law would
 // land an order of magnitude outside it.
 let worstStep = 0;
@@ -190,4 +190,5 @@ assert.equal(SPAN, 15, 'the budget is sized on the mesh; if the ship changed spa
 console.log(`framing: ${VIEWPORTS.length} viewports x ${BANKS.length} banks hold the whole`
   + ` aircraft, and ${SWEEP.length} banks x ${GAMMAS.length} flight paths x ${CAMERAS.length}`
   + ` cameras keep a face on the wing -- worst eye travel ${worstTravel.toFixed(1)} m,`
-  + ` ${worstLeftTravel.toFixed(1)} m of it in a left turn`);
+  + ` ${worstLeftTravel.toFixed(1)} m of it in a left turn, and no more than `
+  + `${worstStep.toFixed(2)} m for one degree of bank (${stepAt})`);
