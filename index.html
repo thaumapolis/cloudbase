@@ -593,22 +593,41 @@ void main() {
   // you that way reads as paint on a window. The eye is what makes 8 km of air stand still.
   float fall = (VEIL_H - uEye.y) / max(d.y, 0.02);
   vec2 p = (uEye.xz + d.xz * fall) / VEIL_CELL - wd * (uTime * uWind.z / VEIL_CELL);
-  // The same fall stretches that lattice without limit as the ray goes flat, and the rasteriser
-  // pays for it: at a few degrees of elevation a cell is a couple of pixels across, and a stretched
-  // cell aliases into a fan of hairlines over the whole sky -- an effect with an orientation of its
-  // own, which does not tilt with the horizon, and which is what a person means by saying the sky
-  // turns with the aircraft. fwidth is that quotient measured rather than argued, and the veil
-  // lets go of the sky where its cells fall under three pixels.
-  float sheet = 1.0 - smoothstep(0.28, 0.9, length(fwidth(p)));
   // Cross-wind the cells are a kilometre across and along it seven times that, which is what a
   // wind-stretched streak is. The wide threshold band is deliberate: a cirrus edge has no edge, and
   // the narrow one made every patch a hard scrape across the blue.
   vec2 q = vec2(dot(p, vec2(wd.y, -wd.x)) * 2.4, dot(p, wd) * 0.42);
-  float veil = vnoise(q) * 0.6 + vnoise(q * 2.7 + 5.3) * 0.3 + vnoise(q * 6.1) * 0.1;
-  veil = smoothstep(0.44, 0.92, veil)
-       * smoothstep(0.035, 0.30, d.y)
-       * (0.30 + 0.70 * smoothstep(2.0, 7.0, uWind.z))
-       * sheet;
+  // How big the lattice is on the screen: 1 / cells is a cell's width in pixels. The three octaves
+  // carry detail down to a fifth of a cell, and wherever a cell falls under a few pixels that detail
+  // beats the pixel grid instead of averaging into the blue -- a fan of hairlines over the whole sky
+  // whose spokes lean wherever the nose happens to point. That grain is what both operator reports
+  // described: "horizontal-ish lines that are supposed to be a sky effect, but they turn with the
+  // airplane", and three weeks later "when the plane tilts, the sky tilts with it". The frame itself
+  // provably does not roll -- same instant, plus and minus 45 degrees of bank, and the sky band
+  // comes out bit-identical -- so a grain carrying an orientation of its own was the one thing left
+  // that could lean.
+  //
+  // So each octave lets go at its own scale, under eight pixels it starts to go and by four it is
+  // gone, and the sum is renormalised so the layer keeps its colour while it loses its detail.
+  // Unresolved cirrus is haze, and the haze is already in airMass; that is why this goes to nothing
+  // rather than to a fixed wash, which would be a second horizon for the ground to reconcile with.
+  float cells = length(fwidth(q));
+  float w0 = 0.60 * (1.0 - smoothstep(0.12, 0.25, cells));
+  float w1 = 0.30 * (1.0 - smoothstep(0.12, 0.25, cells * 2.7));
+  float w2 = 0.10 * (1.0 - smoothstep(0.12, 0.25, cells * 6.1));
+  float sum = w0 + w1 + w2;
+  float veil = sum < 1e-4 ? 0.0
+    : smoothstep(0.44, 0.92, (vnoise(q) * w0 + vnoise(q * 2.7 + 5.3) * w1 + vnoise(q * 6.1) * w2) / sum)
+      * smoothstep(0.035, 0.30, d.y)
+      * (0.30 + 0.70 * smoothstep(2.0, 7.0, uWind.z));
+  // How much of the layer is there at all, over thirty kilometres. A veil drawn wherever the wind
+  // blows is a fan with every spoke intact, and an evenly spoked fan is a drawing rather than a
+  // sky: ice comes and goes in bands, and the gaps are what make the streaks read as weather. The
+  // mask rides the same plane -- the same fall, the same drift -- or it would slide over the
+  // streaks it is supposed to be hiding. Its cells are fourteen times wider than the streaks', so
+  // the fade that retires the detail retires the mask long after.
+  float deck = vnoise(p / 14.0) * 0.7 + vnoise(p / 5.3 + 11.7) * 0.3;
+  veil *= smoothstep(0.40, 0.70, deck) * (1.0 - smoothstep(0.12, 0.25, length(fwidth(p)) / 5.3));
   // Ice crystal scatters everything, so a veil is the same colour as the sky behind it and merely
   // lighter -- lifting the blue rather than mixing white into it keeps the patches aloof instead of
   // foggy, which is the difference between a high veil and weather closing over.
