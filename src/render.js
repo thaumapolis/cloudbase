@@ -945,6 +945,7 @@ uniform float uBlind;   // Sky.blindness at the eye -- see GLSL_BLIND
 uniform float uFar;     // 1.0 on the pass that draws the far walls -- see the two draws in draw()
 out vec4 frag;
 ${GLSL_NOISE3}
+${GLSL_AIR}
 ${GLSL_BLIND}
 
 float hash21(vec2 q) {
@@ -1131,7 +1132,19 @@ void main() {
   // Airmass, and the end of a cloud.  Both fade into the sky that is actually behind this pixel
   // rather than into one flat haze colour: a thin cloud forty degrees up has to dissolve into blue,
   // or a sky full of evaporating cumulus comes out spotted with grey wads.
-  vec3 sky = mix(uHorizon, uZenith, pow(clamp(ray.y, 0.0, 1.0), 0.42));
+  //
+  // It has to be the sky's own call, not a second derivation of it. This line was
+  // mix(uHorizon, uZenith, pow(clamp(ray.y, 0.0, 1.0), 0.42)) -- the profile GLSL_AIR retired
+  // because pow(t, 0.42) leaves its clamp at infinite slope, and this kept it after the terrain had
+  // been moved over. Both halves of the mistake are measurable off a painted frame at the top of a
+  // pile thirty kilometres out, where the ray is 0.6 degrees up: against the sky's 4 per cent of
+  // zenith this asked for 15, and it also dropped the warm forward-scatter wedge and the glare the
+  // sky adds at its own line, so a distant bank came out 110 units of 255 cooler than the air
+  // behind it. A crisp cold edge along a cloud sheet, tilted because the sheet's top is nearer in
+  // one azimuth than another, and sweeping as the aircraft turns: the operator's "the sky tilts
+  // with the plane", with the camera itself level to six decimal places (tools/framefit.mjs).
+  // No backticks in here: this whole shader is a JavaScript template literal.
+  vec3 sky = airMass(ray);
   // The margin of a cumulus base is not a chord.  The floor is walled off in places and thin in
   // others, and what a pilot sees along its edge is that rag, not a circle -- which is why the base
   // used to read as the one drawn shape in this sky: a dark ellipse closed by a line straighter than
