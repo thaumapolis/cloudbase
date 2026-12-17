@@ -199,9 +199,11 @@
   .card .foot { display: flex; align-items: center; gap: 14px; margin-top: auto; padding-top: 6px; }
   /* Prose that stops at the bottom of a panel reads as the end of the sentence. The instruments
      card used to hide 355 px on a phone -- most of what the instruments mean -- behind a fold that
-     nothing advertised, so a card with more below its box fades the last line and says so. */
-  .card[data-more] .body { mask-image: linear-gradient(to bottom, #000 calc(100% - 30px), rgba(0,0,0,0.2));
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 30px), rgba(0,0,0,0.2)); }
+     nothing advertised, so a card with more below its box fades the last line out and says so. The
+     fade ends at nothing rather than at a low alpha: a half-visible line that then meets the panel's
+     edge reads as a cut sentence, which is the thing this rule exists to prevent. */
+  .card[data-more] .body { mask-image: linear-gradient(to bottom, #000 calc(100% - 34px), rgba(0,0,0,0));
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 34px), rgba(0,0,0,0)); }
   /* The words saying it go in the row under the prose, not floating over the prose: pinned to the
      bottom of the panel they landed on the last line of the sentence they were cutting short. */
   .card .more {
@@ -381,10 +383,8 @@
     <div class="kicker">Cloudbase</div>
     <h1>You have 900 metres and no engine.</h1>
     <div class="body">
-    <p>Over ground the sun has been warming all afternoon, air comes off it in columns
-      &mdash; thermals &mdash; and where they reach the damp layer the water appears:
-      <b>every cloud is the top of a column of rising air</b>. The wind leans them downwind, so
-      aim at the ground under a cloud's <i>upwind</i> edge, not at its middle.</p>
+    <p>Air rises off the warmed ground in columns, so <b>every cloud is the top of a column of
+      rising air</b> &mdash; and leans downwind. Aim under the <i>upwind</i> edge.</p>
     </div>
     <div class="foot"><button data-next="1">Keep going</button><span class="more">More below &darr;</span><div class="dots"><i class="on"></i><i></i><i></i></div></div>
   </div>
