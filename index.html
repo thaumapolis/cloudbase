@@ -315,6 +315,15 @@ Edit those and re-run the build; nothing here is hand-written. -->
       background: linear-gradient(to bottom, rgba(8,12,18,0) 0%, rgba(8,12,18,0.05) 28%,
         rgba(8,12,18,0.62) 52%, rgba(8,12,18,0.92) 76%); }
     .card { max-height: calc(100vh - 104px); }
+    /* And the sentence steps out from in front of the aircraft. A phone on its side has 390 px of
+       height; the pill is bottom-anchored above the switches and needs two or three lines, which put
+       it across the middle of the frame -- where the chase rig hangs the ship, at about a fifth of the
+       frame to the right of centre in every pose this suite paints. It is docked to the left because
+       that is the side the ship is never on, and it is measured rather than argued because the
+       collision needs a tall sentence and a short screen at once: `tools/capture.mjs` now asks, for
+       every caption on screen, whether any of nine points across the wing falls inside the pill. */
+    #caption { left: max(14px, env(safe-area-inset-left)); transform: none; text-align: left;
+      max-width: min(430px, 46vw); }
   }
   /* --- the bottom band, last: at equal specificity the later rule is the one that wins, which is
      how the two blocks above get their card heights and how this one gets the caption. ---------- */

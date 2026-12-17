@@ -467,6 +467,35 @@ for (const pose of selected) {
     }
     console.log(`  ${seen.alt} m, day ${seen.day}, "${seen.panel}", ship at`
       + ` x ${seen.centre.x} y ${seen.centre.y}, tips ${seen.left.x}/${seen.right.x}`);
+    // The sentence explains the flight, and the aircraft is what every one of them is talking about,
+    // so the pill may not sit on top of it. Measured rather than argued because the collision needs
+    // two things to be true at once -- a sentence long enough to be tall, and a viewport short enough
+    // to have no room under -- and a landscape phone is exactly that. The wing is sampled across,
+    // because a 15 m sailplane is a line on the screen and its middle can clear a pill its tips do not.
+    const covered = await page.evaluate(() => {
+      const pill = document.getElementById('caption');
+      if (!pill.classList.contains('show')) return null;
+      const canvas = document.getElementById('world');
+      const box = pill.getBoundingClientRect();
+      const f = window.cloudbase.shipFrame();
+      const at = (p) => ({ x: ((p.x + 1) / 2) * canvas.clientWidth,
+        y: ((1 - p.y) / 2) * canvas.clientHeight });
+      const samples = Array.from({ length: 9 }, (_v, k) => at({
+        x: f.left.x + (f.right.x - f.left.x) * (k / 8),
+        y: f.left.y + (f.right.y - f.left.y) * (k / 8) }));
+      const inside = samples.filter((q) => q.x >= box.left && q.x <= box.right
+        && q.y >= box.top && q.y <= box.bottom);
+      return { box: [box.left, box.top, box.width, box.height].map(Math.round),
+        covered: inside.length, of: samples.length };
+    });
+    if (covered !== null && covered.covered > 0) {
+      errors.push(`the caption pill covers ${covered.covered} of the aircraft's ${covered.of}`
+        + ` sample points: pill ${covered.box.join(',')}`);
+    }
+    if (covered !== null) {
+      console.log(`  pill ${covered.box.join(',')} covers ${covered.covered}/${covered.of}`
+        + ` of the wing`);
+    }
   }
 
   if (typeof pose.inCloud === 'number') {
@@ -790,8 +819,9 @@ for (const pose of selected) {
       // Where the eye hangs for a ship at (x, z, alt) pointed along `psi`, from the rig the camera is
       // built from. The clearance that matters belongs to the lens, and the lens sits 30-42 m behind
       // the ship and off to one side of it.
-      // The search holds the ship level, as it always did: `sideFactor` is 1 at zero bank, so this
-      // is the rig exactly, and the clearance it rates is the one a level approach gets.
+      // The search holds the ship level, as it always did, and a level ship on an even keel asks the
+      // camera for nothing, so this is the rig exactly and the clearance it rates is the one a level
+      // approach gets.
       const eyeOf = (x, z, alt, psi) => {
         const cos = Math.cos(psi);
         const sin = Math.sin(psi);
