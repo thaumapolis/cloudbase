@@ -28,6 +28,7 @@ import { perspective, lookAt, multiply } from './mats.js';
 import { clamp } from './util.js';
 import { TRAIL_FLOATS, TRAIL_VERTS, trailPx } from './trail.js';
 import { BIRD_FLOOR, BIRD_FLOATS } from './birds.js';
+import { WINGLET_TOP, WINGLET_Z } from './cam.js';
 
 
 /**
@@ -1698,6 +1699,12 @@ function gliderMesh() {
   // real sailplane has anyway -- an aileron hinge, and a belly that is not the same colour as a deck.
   const UNDERSIDE = 3;
   const AILERON = 4;
+  // The sixth tint is the starboard nav light, and it exists because of what a banked wing looks
+  // like from a chase frame that refuses to roll: past 40 degrees the wing is one line, and a line
+  // with two identical ends does not say which way it is turned. Port red, starboard green is the
+  // convention every aircraft wears, for exactly this reason -- it is the one reading of a distant
+  // aeroplane that does not depend on seeing any of its surfaces.
+  const NAV = 5;
 
   /**
    * @param {Vec3} a @param {Vec3} b @param {Vec3} c @param {Vec3} d four corners
@@ -1773,12 +1780,13 @@ function gliderMesh() {
     { z: 7.50, le: -0.20, te: 0.20, t: 0.014, y: 0.55 },
   ];
   for (const side of [-1, 1]) {
+    const nav = side > 0 ? NAV : RED;
     for (let i = 0; i < WING.length - 1; i += 1) {
       const a = WING[i];
       const b = WING[i + 1];
       const az = a.z * side;
       const bz = b.z * side;
-      const tint = i === WING.length - 2 ? RED : WHITE;
+      const tint = i === WING.length - 2 ? nav : WHITE;
       // The upper surface is two-tone aft of 58 per cent of the chord, and the break runs the whole
       // span. The hinge line is the longest thing on the wing that is not its own edge, so it is
       // what survives a view that flattens the planform.
@@ -1787,11 +1795,11 @@ function gliderMesh() {
       quad([a.le, a.y + a.t, az], [ah, a.y + a.t, az], [bh, b.y + b.t, bz], [b.le, b.y + b.t, bz],
         tint, [0, 1, 0]);
       quad([ah, a.y + a.t, az], [a.te, a.y + a.t, az], [b.te, b.y + b.t, bz], [bh, b.y + b.t, bz],
-        tint === RED ? RED : AILERON, [0, 1, 0]);
-      // Red outboard on the belly as well as the deck, for the same reason the deck is: the wing's
-      // end is what a flattening view must not be allowed to eat, and in a turn away from the chase
-      // eye it is the underside that faces it. A pale blade is legible; a pale blade with a warm end
-      // says how long the wing is.
+        tint === WHITE ? AILERON : tint, [0, 1, 0]);
+      // The nav colour outboard on the belly as well as the deck, for the same reason the deck
+      // wears it: the wing's end is what a flattening view must not be allowed to eat, and in a turn
+      // away from the chase eye it is the underside that faces it. A pale blade is legible; a pale
+      // blade with a coloured end says how long the wing is, and which end is the left.
       quad([a.le, a.y - a.t, az], [a.te, a.y - a.t, az], [b.te, b.y - b.t, bz], [b.le, b.y - b.t, bz],
         tint === RED ? RED : UNDERSIDE, [0, -1, 0]);
       quad([a.le, a.y - a.t, az], [a.le, a.y + a.t, az], [b.le, b.y + b.t, bz], [b.le, b.y - b.t, bz],
@@ -1801,8 +1809,27 @@ function gliderMesh() {
     }
     const tip = WING[WING.length - 1];
     quad([tip.le, tip.y - tip.t, tip.z * side], [tip.te, tip.y - tip.t, tip.z * side],
-      [tip.te, tip.y + tip.t, tip.z * side], [tip.le, tip.y + tip.t, tip.z * side], RED,
+      [tip.te, tip.y + tip.t, tip.z * side], [tip.le, tip.y + tip.t, tip.z * side], nav,
       [0, 0, side]);
+    // Winglets, in the nav colour of the side they stand on.
+    //
+    // They are on a 15 m sailplane for the reason they are on any 15 m sailplane -- induced drag --
+    // and here they do the one job the paint above cannot. At the banks this game is spent in the
+    // chase eye sees the wing within a few degrees of its own plane: measured on the painted frame
+    // at the stop, the tip's red band is one pixel on the up wing and nothing at all on the down
+    // one, because no colour survives being one pixel wide. A plate *out* of the wing's plane does
+    // survive, because the eye sits inboard of the tips and meets the plate face-on at every bank.
+    // So this is where the wing ends, and the angle it leans at is the angle the wing leans at.
+    //
+    // Both faces are drawn: the chase view and the look-back view see one each, and so does the
+    // other glider coming the other way. The base is buried 0.1 m into the wing for the same reason
+    // the wing root is buried in the hull -- a surface grows out of another one; it does not hover
+    // beside it with daylight along the join.
+    const wz = WINGLET_Z * side;
+    for (const facing of [1, -1]) {
+      quad([-0.26, 0.45, wz], [0.24, 0.45, wz], [0.12, WINGLET_TOP, wz], [0.0, WINGLET_TOP, wz],
+        nav, [0, 0, side * facing]);
+    }
   }
 
   // Tail: a horizontal stabiliser, then the fin and the elevator as one plate.
@@ -2536,7 +2563,7 @@ export function createRenderer(canvas, heightmap) {
     // livery is the only information: at 4 km a sailplane is a dozen pixels either way, and the
     // one thing the frame has to answer without a panel is "is that mine".
     /**
-     * Yours: a white sailplane, dark canopy, red wingtips, pale belly.
+     * Yours: a white sailplane, dark canopy, red and green wingtips, pale belly.
      *
      * The belly is a paint decision rather than a shade of the same white. Half the turns this game
      * is played in put the chase eye -- which hangs left, on the sun side -- in front of the
@@ -2548,14 +2575,15 @@ export function createRenderer(canvas, heightmap) {
      */
     const SHIP_LIVERY = new Float32Array([
       0.93, 0.93, 0.95, 0.16, 0.17, 0.2, 0.78, 0.30, 0.16,
-      0.82, 0.81, 0.74, 0.62, 0.62, 0.66, 0, 0, 0,
+      0.82, 0.81, 0.74, 0.62, 0.62, 0.66, 0.16, 0.58, 0.34,
     ]);
-    /** The other one: red hull, pale tips. Chosen against the sky it is seen in rather than
+    /** The other one: red hull, a pale port tip, the same green starboard tip. Chosen against
+     *  the sky it is seen in rather than
      *  against the palette -- a white glider at 3 km is the colour of the horizon haze, and a red
      *  one at 3 km is a mark on it. */
     const RIVAL_LIVERY = new Float32Array([
       0.66, 0.19, 0.15, 0.16, 0.17, 0.2, 0.90, 0.88, 0.82,
-      0.42, 0.13, 0.11, 0.55, 0.17, 0.14, 0, 0, 0,
+      0.42, 0.13, 0.11, 0.55, 0.17, 0.14, 0.16, 0.58, 0.34,
     ]);
     /**
      * @param {{x: number, y: number, z: number, heading: number, gamma: number, bank: number}} g

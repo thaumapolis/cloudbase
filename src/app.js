@@ -929,6 +929,13 @@ function hud() {
   const w = g.wAir;
   dom.vz.textContent = `${w >= 0 ? '+' : ''}${w.toFixed(1)}`;
   dom.vz.style.color = w > 0.25 ? 'var(--lift)' : w < -0.25 ? 'var(--sink)' : 'var(--cream)';
+  // The wing's angle to the horizon, which the frame cannot say for itself. `src/cam.js` holds
+  // the frame level on purpose, so at a steep bank the aircraft is a line crossing a sky that
+  // has not moved and the picture alone cannot tell the two apart: this is the half of it the
+  // panel owns. Right wing down is positive bank, so the letter says which side is down.
+  const bankDeg = (g.bank * 180) / Math.PI;
+  dom.bank.textContent = Math.abs(bankDeg) < 0.5 ? '0°'
+    : `${Math.round(Math.abs(bankDeg))}°${bankDeg > 0 ? 'R' : 'L'}`;
   const frac = clamp(0.5 + w / 6, 0, 1);
   dom.varioFill.style.width = `${(frac * 100).toFixed(1)}%`;
   dom.varioFill.style.background = w > 0 ? 'var(--lift)' : 'var(--sink)';
@@ -1240,7 +1247,7 @@ function fatal(message) {
 
 /** @returns {void} */
 function main() {
-  for (const n of ['world', 'alt', 'spd', 'vz', 'day', 'varioFill', 'trend', 'tone', 'look',
+  for (const n of ['world', 'alt', 'spd', 'vz', 'bank', 'day', 'varioFill', 'trend', 'tone', 'look',
     'markDist', 'markName', 'need',
     'caption', 'pad', 'knob', 'bearing', 'cards', 'hint', 'overKicker', 'overTitle', 'overLine',
     'overScore']) {

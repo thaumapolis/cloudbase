@@ -1146,6 +1146,14 @@ for (const pose of selected) {
     }
   }
 
+  // The instrument and the aircraft, read together just before the frame, so the claim below
+  // is about this picture: nothing steps the day between the read and the pixels. Read before
+  // the trail and knot blocks too, which fly the ship somewhere else to measure themselves
+  // and would otherwise leave the panel saying an attitude this frame never showed.
+  const bankNow = await page.evaluate(() => ({
+    flown: window.cloudbase.state().bank,
+    shown: document.getElementById('bank').textContent.trim(),
+  }));
   const shot = await page.screenshot({ type: 'png' });
 
   if (knotSeen !== null && !knotSeen.unqualified) {
@@ -1289,6 +1297,21 @@ for (const pose of selected) {
     }
     console.log(`  horizon ${hz.step.toFixed(1)} levels at row ${hz.row}`
       + ` (band ${pose.horizon[0]}-${pose.horizon[1]})`);
+  }
+  // The wing's angle, as the panel says it is.
+  //
+  // The frame is held level with the world on purpose (`src/cam.js`), which is the reason the sky is
+  // worth reading and the reason a leaned line on screen carries no answer to "which of the two
+  // moved". The readout is that answer, so its contract is worth failing a run over: the number it
+  // prints is the angle the aircraft is at, to the degree it prints, and once the bank is past a
+  // degree it has to say which side is down rather than leave the picture to argue.
+  const bankRead = /^(\d+)(?:°([LR])?)?$/.exec(bankNow.shown);
+  const wantSide = bankNow.flown > 0 ? 'R' : 'L';
+  if (bankRead === null || Number(bankRead[1]) !== Math.round(Math.abs(bankNow.flown))
+    || (bankRead[2] !== undefined && bankRead[2] !== wantSide)
+    || (bankRead[2] === undefined && Math.abs(bankNow.flown) >= 1)) {
+    errors.push(`the panel reads the wing at "${bankNow.shown}" and the aircraft is at`
+      + ` ${bankNow.flown.toFixed(1)} degrees`);
   }
   const baseline = goldenFile(ROOT, pose.name);
   if (recording) {

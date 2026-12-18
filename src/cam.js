@@ -44,6 +44,18 @@ const DEG = Math.PI / 180;
 
 /** Wingspan of the ship mesh in render.js, metres. The budget is spent on this. */
 export const SPAN = 15;
+/**
+ * Where a winglet's top corner is, in the airframe: `WINGLET_Z` outboard and `WINGLET_TOP`
+ * up, metres.
+ *
+ * Shared with `src/render.js` because the frame has to hold it, not merely the wing: the plate
+ * stands 0.9 m over the tip, and a rolled winglet leans *across* the picture, so at a steep
+ * bank its top corner is further out than the tip lying in the wing's plane. `frameFit` spends
+ * the reach budget on all four corners for that reason. The plate sits inboard of the 7.50 m
+ * tip so the span stays the class's 15 m.
+ */
+export const WINGLET_Z = 7.28;
+export const WINGLET_TOP = 1.45;
 /** The vertical field of view on a frame wide enough not to need help, radians. */
 export const FOVY = 1.05;
 /**

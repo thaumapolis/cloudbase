@@ -374,6 +374,8 @@
       <div class="gauge"><b id="spd">0</b><span>km/h <i id="stf"></i></span></div>
       <div class="gauge"><b id="vz">+0.0</b><span class="wide">variometer m/s</span><span
         class="narrow">m/s</span></div>
+      <div class="gauge"><b id="bank">0&deg;</b><span class="wide">wing to horizon</span><span
+        class="narrow">bank</span></div>
       <div class="gauge"><b id="day">1</b><span>day</span></div>
     </div>
     <div id="varioBar"><div id="varioFill"></div></div>
@@ -413,12 +415,13 @@
   </div>
   <div class="card" id="card-1" hidden>
     <div class="kicker">The instruments</div>
-    <h2>Three numbers, and the sky.</h2>
+    <h2>Four numbers, and the sky.</h2>
     <div class="body">
     <dl>
       <dt>ALT</dt><dd>height over the ground. When it reaches zero, so do you.</dd>
       <dt>km/h</dt><dd>the speed the wing feels. 103 covers the most ground for the height it costs; 78 is as slow as it flies.</dd>
       <dt>m/s</dt><dd>the variometer: how the air is moving, <i>not</i> how you are. A steep turn sinks about a metre a second, so +0.6 here can still be height going away.</dd>
+      <dt>bank</dt><dd>the wing's angle to the horizon, and the price of turning: at the steepest bank the stick holds, this wing comes down at twice the rate it glides straight out, so circle a column no harder than you have to. The <b>red</b> tip is your left wing and the <b>green</b> tip your right &mdash; the lights every aircraft wears &mdash; so even when the wing is no more than a line it still says which way you are turned.</dd>
       <dt>amber</dt><dd>a weak reading is news: a column drags air in through a circle wider than itself, so small and creeping up means lift is that way. The line under the numbers is the last minute of the variometer, close up &mdash; follow it while it climbs.</dd>
       <dt>specks</dt><dd>the sky keeping score: each one is a reading taken where it is, warm and big
         where the air rose hardest, drifting off downwind with the air it marked. <b>B</b> looks back.</dd>
@@ -446,9 +449,11 @@
       <dt>&larr; &rarr;</dt><dd>roll. Bank to turn; a steep turn keeps you inside a narrow column.</dd>
       <dt>B</dt><dd>look back: swings the camera round the aircraft to look at the air you have already
         flown, and back again. The memory of a thermal is behind you and the chase view looks forward.</dd>
-      <dt>camera</dt><dd>banked right, it lifts and slides in over the wing &mdash; from out on the side
-        a banked wing is only a line, and the wing is how you read your bank. Banked left it stays put.
-        The frame never rolls, so the horizon stays level.</dd>
+      <dt>camera</dt><dd>it never rolls: the horizon stays level at every bank, because a frame
+        that leaned with the wing could not say whether the world or the aircraft had moved. The sky
+        is the instrument, and it stands still while you turn. What leans is the wing &mdash; and a
+        15 m wing seen from behind at 50 degrees of bank <i>is</i> a line, which is why the panel
+        reads out the angle and the wingtips say which side is up.</dd>
       <dt>&uarr; &darr;</dt><dd>elevator selects a <i>speed</i>, not a direction: back stick for 78 km/h, forward for 180. What each costs in height is the game.</dd>
     </dl>
     <p>Fly about 100 km/h between the clouds and 80 when the variometer goes amber. Flying faster

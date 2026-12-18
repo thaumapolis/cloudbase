@@ -22,7 +22,7 @@
  * angles the sailplane actually flies: a glide, level, and a climb.
  */
 import { perspective, lookAt, multiply } from '../src/mats.js';
-import { aimPoint, SPAN, eyeOffset, framing } from '../src/cam.js';
+import { aimPoint, SPAN, WINGLET_TOP, WINGLET_Z, eyeOffset, framing } from '../src/cam.js';
 
 const DEG = Math.PI / 180;
 const NEAR = 12;
@@ -92,6 +92,11 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   // notice -- span and reach are symmetric -- and only mattered to whoever read `graze` next.
   const right = project(SPAN / 2, 0);
   const left = project(-SPAN / 2, 0);
+  // The winglets' top corners. Rolled, the plate leans out across the picture and at a steep bank
+  // its corner is further from the middle than the tip lying in the wing's own plane, so a `reach`
+  // measured on the tips alone would call a frame that clips a winglet a good one.
+  const wRight = project(WINGLET_Z, WINGLET_TOP);
+  const wLeft = project(-WINGLET_Z, WINGLET_TOP);
   // How high the eye sits above the wing's own plane, in degrees, at whichever tip is seen most
   // edge-on. Positive is the sunlit top surface; near zero the whole wing is a hairline; negative
   // means the frame is under the wing looking up at the belly. Both tips lie in the plane and divide
@@ -195,7 +200,8 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   const yawErr = Math.atan2(expect[0] * seen[1] - expect[1] * seen[0],
     expect[0] * seen[0] + expect[1] * seen[1]);
   return { rig: f, centre, left, right, span, graze, line, lean, horizonY: (ha.y + hb.y) / 2,
-    reach: Math.max(tip(left), tip(right)), sideways: o.z, deckShare, bodyShare,
+    reach: Math.max(tip(left), tip(right), tip(wRight), tip(wLeft)),
+    sideways: o.z, deckShare, bodyShare,
     yawErr: yawErr * 180 / Math.PI };
 }
 
