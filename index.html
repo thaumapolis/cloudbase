@@ -996,7 +996,7 @@ void main() {
   // in metres of ground, because two hundred metres means one thing beside a farm and another
   // inside a parish of four-hundred-metre paddocks.
   float across = min(g.x, g.y) / max(px, 1.0e-3);
-  col = mix(col, crop(hash(floor(R / 1900.0))), 1.0 - smoothstep(2.6, 6.5, across));
+  col = mix(col, crop(hash(floor(R / 1900.0))), 1.0 - smoothstep(1.6, 4.0, across));
 
   // Woods.  The steep ground kept its trees because nobody could plough it; the flat ground has
   // plantations of its own.  Canopy ink at the near end, so a wood is a texture rather than a
