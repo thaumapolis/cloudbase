@@ -303,7 +303,9 @@ export class Flock {
         if (this.lead(b, 2600) !== null) {
           b.grounded = false;
           b.mode = 'search';
-          b.alt = ground + 4;
+          // At least four metres clear, and never a jump: a bird that settled just inside `FLOOR`
+          // leaves from where it is rather than being lifted or dropped to the take-off height.
+          b.alt = Math.max(b.alt, ground + 4);
         }
         continue;
       }
@@ -446,13 +448,19 @@ export class Flock {
       // of this file, and it is said here rather than hidden in a constant.
       b.phase += (soaring ? 0.7 : BEAT) * dt * Math.PI * 2;
 
-      if (b.alt <= ground + FLOOR) {
-        if (b.climb > 0) b.alt = ground + FLOOR;
-        else {
-          b.grounded = true;
-          b.alt = ground;
-        }
-      }
+      // The clearance is a line a bird gives up at, not a height it is moved to.
+      //
+      // It used to be both. A climbing bird inside `FLOOR` was set to `ground + FLOOR` exactly,
+      // which moved it fourteen metres in one frame; and because the ground is recomputed at the
+      // bird's *new* position, a bird skimming fourteen metres above a ridge was launched by however
+      // much hillside it had flown in front of -- a swift climbing at twenty-nine metres a second in
+      // a model whose air peaks at 3.8. The air is what lifts these animals, so nothing here may lift
+      // one: the floor can only ever land them. A climbing bird below the clearance now climbs out at
+      // its own rate, which takes seconds rather than a frame.
+      //
+      // And the bird settles where it stands. The old snap down to `ground` was the other half of the
+      // same teleport, and it bought nothing: `fill` skips the grounded, so nothing was drawn with it.
+      if (b.alt <= ground + FLOOR && (b.climb <= 0 || b.alt <= ground)) b.grounded = true;
     }
   }
 

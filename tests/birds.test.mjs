@@ -357,6 +357,41 @@ let turnCeiling = 0;
     + ' in a turn: the floor is a dihedral, not a manoeuvre');
 }
 
+// How far an animal is allowed to go in one frame. Every other law in this file is about where a
+// bird steers; this one is about whether the numbers add up to a body. The grounding rule used to
+// snap a settled bird from `FLOOR` of clearance down onto the terrain -- fourteen metres in a frame,
+// 841 m/s, sixty times the fastest thing here -- and it survived a month because the grounded are
+// never drawn. Two numbers, because the flock really does have two kinds of transition:
+//
+//   flight, which is bounded by the wing -- cruise speed plus the drift the wind adds to a bird
+//     holding a track over ground moving underneath it;
+//   the launch, which is not flight but a bird committing to leave the ground at the clearance the
+//     model gives it, and is bounded by that clearance rather than by any airspeed.
+let flyCeiling = 0;
+let flyWorst = null;
+let launchCeiling = 0;
+for (let i = 0; i < 60; i += 1) {
+  const was = flock.birds.map((b) => [b.x, b.alt, b.z, b.mode, b.grounded]);
+  flock.step(1 / 60, sky);
+  flock.birds.forEach((b, k) => {
+    const step = Math.hypot(b.x - was[k][0], b.alt - was[k][1], b.z - was[k][2]) * 60;
+    if (was[k][4] && !b.grounded) launchCeiling = Math.max(launchCeiling, step / 60);
+    else if (!was[k][4] && step > flyCeiling) {
+      flyCeiling = step;
+      flyWorst = { bird: k, frame: i, dx: (b.x - was[k][0]).toFixed(2),
+        dAlt: (b.alt - was[k][1]).toFixed(2), dz: (b.z - was[k][2]).toFixed(2), from: was[k][3], to: b.mode };
+    }
+  });
+}
+assert.ok(flyCeiling <= CRUISE * 1.6,
+  `bird ${flyWorst.bird} covered ${(flyCeiling / CRUISE).toFixed(1)} cruise speeds in frame `
+  + `${flyWorst.frame}: dx ${flyWorst.dx} m, dAlt ${flyWorst.dAlt} m, dz ${flyWorst.dz} m, `
+  + `${flyWorst.from} -> ${flyWorst.to}. A bird that teleports is not an animal, and any speed read `
+  + 'off this flock is then fiction');
+assert.ok(launchCeiling <= 4.001,
+  `a swift left the ground ${launchCeiling.toFixed(2)} m higher in one frame, which is more than the`
+  + ' take-off clearance it is given; the launch should be a decision at a height, not a jump');
+
 console.log(`birds: at least ${worstAirborne} of ${flock.birds.length} airborne across the working afternoon's ${birdSamples} `
   + `samples, ${(onLift * 100).toFixed(0)}% of them in `
   + `air at or over 1 m/s against ${(byChance * 100).toFixed(0)}% for a random place in the same sky; `
@@ -366,4 +401,6 @@ console.log(`birds: at least ${worstAirborne} of ${flock.birds.length} airborne 
   + `${(strokeBottom * 100).toFixed(0)} per cent of its top height over ${beatFrames} frames a stroke;\n  `
   + `a swift keeps all of its ink at 120 m, ${(inkFootprint[1].ink * 100).toFixed(0)} per cent of it`
   + ` at 1 km and ${(inkFootprint[2].ink * 100).toFixed(0)} per cent at 2.4 km, at a ${inkFootprint[2].span.toFixed(1)} px footprint;`
-  + ` no bird in 20 s of frame-rate flight swung its nose past ${turnCeiling.toFixed(2)} degrees a step`);
+  + ` no bird in 20 s of frame-rate flight swung its nose past ${turnCeiling.toFixed(2)} degrees`
+  + ` a step; nothing in that flock flew past ${flyCeiling.toFixed(1)} m/s, and no launch`
+  + ` lifted a bird more than ${(launchCeiling * 100).toFixed(0)} cm`);
