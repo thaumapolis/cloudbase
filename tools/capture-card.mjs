@@ -23,7 +23,10 @@ import { mkdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SHOT = path.join(ROOT, process.env.CARD_OUT ?? 'docs/card.png');
+// An absolute CARD_OUT means the file it names. path.join used to splice a path that starts
+// at the root onto the project instead, so CARD_OUT=/tmp/x.png silently wrote the repo's own
+// tmp/agent/lodex/... and left the requested file nowhere -- and dirty tracked files behind.
+const SHOT = path.resolve(ROOT, process.env.CARD_OUT ?? 'docs/card.png');
 // 1440 wide, and the front page displays a card at 581 CSS px (1162 device px), so the picture the
 // browser is given is a downscale of this rather than an upscale of something smaller.
 const WIDTH = 1440;
