@@ -20,6 +20,7 @@ import { fly, pilotBook } from '../src/pilot.js';
 import { TRAIL_INK, TRAIL_LIFT, TRAIL_SECONDS } from '../src/trail.js';
 import { AFTERNOON_SECONDS, BLIND_ENVELOPE } from '../src/sky.js';
 import { HORIZON_FRAC, framing } from '../src/cam.js';
+import { CIRCLE_BANK } from '../src/glider.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHOTS = path.join(ROOT, '.tmp', 'shots');
@@ -33,8 +34,15 @@ const POSES = [
     claim: 'the first picture: the card, over a valley and an aircraft already in shot' },
   { name: 'cruise', width: 1440, height: 900, seconds: 12,
     claim: 'hands-off cruise at the speed the polar says to fly' },
-  { name: 'turn', width: 1440, height: 900, seconds: 10, stick: [0.35, 0],
-    claim: 'a hard turn, with the horizon level and the whole wing still in frame' },
+  // Flown *to a bank*, not for a duration. `CIRCLE_BANK` is the turn the game itself prices -- the
+  // one `circling()` costs the player, the one the rival pilot asks for, the one a thermal is worked
+  // at -- so the frame is the interesting turn rather than an extreme, and the pose is a state the
+  // game reaches on purpose. Holding the aileron for ten seconds made it a function of the roll rate
+  // instead: when the trim law changed, the pose arrived at the control stop, the frame meets the
+  // wing's line past the bank (64 degrees drawn for 45 flown), and the down tip arrived *behind the
+  // caption pill*. The stop bank is not this frame's job; `tests/framing.test.mjs` sweeps to it.
+  { name: 'turn', width: 1440, height: 900, seconds: 30, hold: CIRCLE_BANK,
+    claim: 'the thermal circle the game prices, with the horizon level and the whole wing in shot' },
   // The race, photographed thirty-five seconds after the release: the other glider still 420 m ahead
   // and 60 m right of the course line, and the sentence that tells the player what they are looking at
   // still on screen (it is said at thirty seconds and lasts nine). The mechanism is
@@ -287,7 +295,22 @@ for (const pose of selected) {
   // `step()` even at zero seconds, because stepping is what paints the instruments: frozen before
   // the first animation frame the bar still says what the boot markup says, and the first picture
   // of the game was a card headed "You have 900 metres" sitting over a panel reading 0.
-  const state = await page.evaluate((n) => window.cloudbase.step(n), pose.seconds);
+  // A pose that names a bank is *servoed* to it: a hand holding a bank is a feedback loop, not a
+  // stick left overboard, and commanding one stick position for a fixed time made this photograph a
+  // function of the model's roll rate. The day still lands on exactly `seconds`, which is what the
+  // clock below the frame is there to prove.
+  const state = pose.hold === undefined
+    ? await page.evaluate((n) => window.cloudbase.step(n), pose.seconds)
+    : await page.evaluate(([rad, secs]) => {
+      const cb = window.cloudbase;
+      const dt = 0.05;
+      for (let t = 0; t < secs - 1e-9; t += dt) {
+        cb.setStick(Math.max(-1, Math.min(1, (rad - cb.world.glider.bank) * 6)), 0);
+        cb.step(Math.min(dt, secs - t));
+      }
+      cb.settle(2);
+      return cb.state();
+    }, [pose.hold, pose.seconds]);
   let settledWalk = '0';
   if (typeof pose.inCloud === 'number') {
     // Two seconds, no more: it is what the camera needs to catch up with the teleport, and the

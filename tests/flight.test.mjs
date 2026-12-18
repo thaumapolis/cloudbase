@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GLIDER, bestGlide, circling, cruise, netClimb, sink, stallSpeed, trimSpeed } from '../src/glider.js';
+import { GLIDER, MAX_BANK, Glider, bestGlide, circling, cruise, netClimb, sink, stallSpeed, trimSpeed } from '../src/glider.js';
 
 const kmh = (v) => Math.round(v * 3.6);
 
@@ -84,5 +84,108 @@ assert.ok(faster.perMetre > slow.perMetre,
 assert.ok(slow.v * 3.6 > 70 && slow.v * 3.6 < GLIDER.vne * 3.6,
   'the speed-to-fly has to be a speed the ship can hold');
 
+
+// --- a turn, flown: the speed holds, the path holds, and the height pays -----------------------
+//
+// The report was "when the plane tilts, the sky tilts with it". The frame provably does not roll --
+// `tests/framing.test.mjs` and a fan of far points projected through the renderer both put it at
+// 0.000 degrees at every bank -- so what the player was watching was the *flight path* swinging,
+// which the chase camera follows because it has to. Holding the aileron to its stop with the
+// elevator neutral used to swing it from -2.9 to -13.2 to +7.5 degrees inside twelve seconds and
+// never settle: 282 px of horizon up and down a 900 px frame. The cause was a stick that trimmed an
+// angle of attack, so a bank could only be flown sqrt(1/cos(bank)) faster than trimmed -- 140 km/h
+// against a 103 km/h trim at the stop -- and the difference had to be bought with a dive.
+//
+// Three promises, then, all of them about a turn flown in still air from 900 m with the stick
+// neutral, which is what "hold the arrow key" means:
+//
+//   * the card's promise, that a stick position is a speed, holds *in the turn* as well as straight
+//     out, so the wing makes the load the bank asks at the speed the stick was set for;
+//   * the flight path settles, because a steady turn is a steady state and not a strobe;
+//   * what the turn does cost is height, and it is charged at the polar's rate.
+const G = 9.80665;
+const SIM_DT = 1 / 60;   // the game's own step, so this flies the model a player flies
+/** Still air: the drag polar is then the only account total energy can be spent from. */
+const STILL = { updraft: () => 0, wind: () => ({ x: 0, z: 0, speed: 0 }) };
+
+/**
+ * One ship, one stick, one second at a time.
+ *
+ * @param {number} seconds @param {{aileron: number, elevator: number}} stick
+ * @param {number} [overspeed] a true-airspeed kick, for the phugoid
+ */
+function fly(seconds, stick, overspeed = 1) {
+  const g = new Glider(0, 0, 900, 0, GLIDER.vTrim * overspeed, 40);
+  /** @type {Array<{bank: number, gamma: number, v: number, ias: number, n: number, E: number}>} */
+  const rows = [];
+  for (let t = 0; t < seconds; t += 1) {
+    for (let k = 0; k < 1 / SIM_DT; k += 1) g.step(stick, SIM_DT, STILL, 40);
+    rows.push({ bank: g.bank, gamma: g.gamma, v: g.v, ias: g.ias, n: g.n,
+      E: G * g.alt + 0.5 * g.v * g.v });
+  }
+  return rows;
+}
+const deg = (r) => (r * 180) / Math.PI;
+const peakToPeak = (a) => Math.max(...a) - Math.min(...a);
+/** Settled means the last third: a state the ship stays in, not one it is passing through. */
+const settled = (rows) => rows.slice(Math.floor(rows.length * 2 / 3));
+
+const turn = fly(180, { aileron: 1, elevator: 0 });
+assert.ok(Math.abs(turn[turn.length - 1].bank - MAX_BANK) < 1e-9,
+  'holding the aileron has to reach the bank the controls stop at');
+// Settled: after the roll has run to its stop. The swing left here is the phugoid, which belongs to
+// the airframe and is tested below; what used to be different in kind was that it was excited by the
+// roll alone and ran to -13.2 to +7.5 degrees.
+const inTurn = turn.filter((_, i) => i >= 3);
+const swing = peakToPeak(inTurn.map((r) => deg(r.gamma)));
+assert.ok(swing <= 6,
+  `a turn flown at the bank stop holds its flight path inside ${swing.toFixed(1)} degrees, and the`
+  + ' horizon rides the flight path wherever it goes');
+const loadWant = 1 / Math.cos(MAX_BANK);
+assert.ok(Math.max(...inTurn.map((r) => Math.abs(r.n - loadWant))) / loadWant <= 0.1,
+  `at the bank stop the wing should make ${loadWant.toFixed(2)} g at the trim speed; it made`
+  + ` ${Math.min(...inTurn.map((r) => r.n)).toFixed(2)}-${Math.max(...inTurn.map((r) => r.n)).toFixed(2)} g`);
+const drift = Math.max(...turn.map((r) => Math.abs(kmh(r.ias) - kmh(trimSpeed(0)))));
+assert.ok(drift <= 9,
+  `centre stick is promised to hold ${kmh(trimSpeed(0))} km/h; through the turn it wandered`
+  + ` ${drift.toFixed(0)} km/h, and a speed that leaves the trim is a path that has left the frame`);
+for (let i = 1; i < turn.length; i += 1) {
+  assert.ok(turn[i].E < turn[i - 1].E,
+    `still air, second ${i}: total energy rose by ${(turn[i].E - turn[i - 1].E).toFixed(2)} J/kg`
+    + ' -- the polar is the only thing allowed to spend it');
+}
+// And the bill the turn does have to pay is the polar's own, not a term invented for the camera:
+// the mean height lost over the last minute of the turn is the sink the drag polar quotes for this
+// speed and this load factor.
+const last = turn.slice(-60);
+const meanSink = last.reduce((sum, r) => sum - r.v * Math.sin(r.gamma), 0) / last.length;
+const meanV = last.reduce((sum, r) => sum + r.ias, 0) / last.length;
+const wantSink = sink(meanV, loadWant);
+assert.ok(Math.abs(meanSink - wantSink) / wantSink <= 0.25,
+  `the stop sinks ${meanSink.toFixed(2)} m/s where the polar quotes ${wantSink.toFixed(2)} m/s at`
+  + ` ${kmh(meanV)} km/h and ${loadWant.toFixed(2)} g: either the turn is free or it is taxed twice`);
+const levelSink = sink(GLIDER.vTrim, 1);
+assert.ok(meanSink > levelSink * 1.6,
+  `a turn at ${meanSink.toFixed(2)} m/s has to cost far more than the ${levelSink.toFixed(2)} m/s`
+  + ' of straight and level, or there is no reason ever to fly straight');
+
+// The fix must not be an autopilot. A real phugoid is the airframe's own, weakly damped, and it is
+// still there: an overspeed with the stick released still exchanges speed for height twice over and
+// comes down towards the trim rather than away from it.
+const phugoid = fly(180, { aileron: 0, elevator: 0 }, 1.15);
+const gam = phugoid.map((r) => deg(r.gamma));
+assert.ok(Math.min(...gam) < -1 && Math.max(...gam) > 1,
+  `a 15% overspeed should still start a phugoid; the path only moved ${Math.min(...gam).toFixed(2)}`
+  + ` to ${Math.max(...gam).toFixed(2)} degrees`);
+const half = Math.floor(phugoid.length / 2);
+assert.ok(peakToPeak(gam.slice(half)) < peakToPeak(gam.slice(0, half)),
+  `the phugoid damps: ${peakToPeak(gam.slice(0, half)).toFixed(1)} degrees of swing in the first`
+  + ` half, ${peakToPeak(gam.slice(half)).toFixed(1)} in the second`);
+for (let i = 1; i < phugoid.length; i += 1) {
+  assert.ok(phugoid[i].E < phugoid[i - 1].E, `the phugoid may not invent energy at second ${i}`);
+}
+
 console.log(`flight: trim ${kmh(trimSpeed(1))}-${kmh(trimSpeed(-1))} km/h, glide ${glide.ld.toFixed(1)} at`
-  + ` ${kmh(glide.v)} km/h, MacCready ${kmh(slow.v)} km/h for a 1.6 m/s climb`);
+  + ` ${kmh(glide.v)} km/h, MacCready ${kmh(slow.v)} km/h for a 1.6 m/s climb;`
+  + ` the bank stop holds ${kmh(trimSpeed(0))} km/h at ${loadWant.toFixed(2)} g and sinks`
+  + ` ${meanSink.toFixed(2)} m/s, ${levelSink.toFixed(2)} m/s straight out`);

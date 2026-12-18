@@ -305,7 +305,25 @@ export class Glider {
     // itself up and scrubs the excess off; undershoot and the nose drops and the speed is bought
     // back out of height. A gust does the same thing to the attitude, which is why hitting the
     // edge of a thermal pitches the ship rather than merely moving the variometer.
-    const alphaTrim = ALPHA_1G * (GLIDER.vTrim / trimSpeed(stick.elevator)) ** 2;
+    //
+    // `load` is what the bank asks of the wing. Holding a speed through a turn means carrying
+    // 1/cos(bank) of the weight at that same speed -- that is what a pilot does with the stick as
+    // they roll in -- so the trim angle of attack is scaled by it, and the bank is bounded by the
+    // stop the controls already hold it at. Without the term the stick trimmed an angle of attack
+    // rather than a speed, and a turn could only be flown at `sqrt(1/cos(bank))` *faster* than
+    // trimmed: at the 57 degree stop, 140 km/h against a 103 km/h trim, and the only way to buy the
+    // difference is to dive for it. Measured, the aileron held to the stop with the elevator
+    // neutral swung the flight path -2.9 to -13.2 to +7.5 degrees inside twelve seconds and had not
+    // settled; the chase camera, which aims along the flight path as it has to, painted that as 282
+    // px of horizon moving up and down a 900 px frame. That is the report "when the plane tilts, the
+    // sky tilts with it" -- and the frame itself was proved level to 0.000 degrees at every bank
+    // from -71.6 to +71.6, so the camera was never where the fault lived. What a turn now costs is
+    // the polar's, and it is a real bill: the induced term goes as n squared, so the stop sinks 1.51
+    // m/s against 0.68 straight and level, on a flight path of -3.0 degrees against -1.4. A turn is
+    // paid for out of height, which is the number the variometer is there to show, rather than out
+    // of the horizon, which is the number the whole game is read off.
+    const load = 1 / Math.max(Math.cos(this.bank), Math.cos(MAX_BANK));
+    const alphaTrim = ALPHA_1G * (GLIDER.vTrim / trimSpeed(stick.elevator)) ** 2 * load;
     const qDot = -SHORT_PERIOD * SHORT_PERIOD * ((this.theta - this.gamma) - alphaTrim)
       - PITCH_DAMPING * this.q;
     this.q = clamp(this.q + qDot * dt, -1.5, 1.5);
