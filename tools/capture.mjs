@@ -908,11 +908,9 @@ for (const pose of selected) {
       // Where the eye hangs for a ship at (x, z, alt) pointed along `psi`, from the rig the camera is
       // built from. The clearance that matters belongs to the lens, and the lens sits 30-42 m behind
       // the ship.
-      // This is `eyeOffset` written out rather than called because it runs inside the page and the
-      // rig arrives as data. That costs nothing today: the search holds the ship level, as it always
-      // did, and a level ship asks the turn law for no turn at all, so this is the rig exactly and the
-      // clearance it rates is the one a level approach gets. A search that banked would have to rotate
-      // the berth by half the bank, about the world's vertical, before measuring.
+      // This is `eyeOffset` written out rather than called because it runs inside the page and the rig
+      // arrives as data. It stays exact for any attitude the ship is in, because the eye is no longer
+      // anywhere the bank puts it: `eyeOffset` asks for the flight path and a height and nothing else.
       const eyeOf = (x, z, alt, psi) => [x - Math.cos(psi) * rig.back, alt + rig.rise,
         z - Math.sin(psi) * rig.back];
       /**

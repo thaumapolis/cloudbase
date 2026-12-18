@@ -97,7 +97,13 @@
   #caption {
     position: absolute; left: 50%; transform: translateX(-50%);
     bottom: max(14px, env(safe-area-inset-bottom));
-    max-width: min(720px, 92vw); text-align: center; padding: 8px 16px;
+    /* `max-content`, not `auto`. An absolutely positioned box with `left: 50%` and no `right` sizes
+       itself to the space left of it, which on a 390 px phone is 195 px -- so `max-width: 92vw` could
+       never be reached and every caption wrapped into a column half the screen wide. Measured on the
+       2026-12-18 portrait suite: 195 px wide and 169 px tall for one sentence, which is what put the
+       box across the aircraft. Asking for the text's own width and then clamping it gives the sentence
+       the whole frame to wrap into, and the pill stays small when the sentence is short. */
+    width: max-content; max-width: min(720px, 92vw); text-align: center; padding: 8px 16px;
     background: var(--panel); border: 1px solid var(--edge);
     /* Not 999 px. The sentence is one line on a desktop and six on a 390 px phone, and a radius of
        999 px turns a box six lines tall into an egg: the corners are quarter-ellipses clamped to
@@ -323,7 +329,9 @@
        collision needs a tall sentence and a short screen at once: `tools/capture.mjs` now asks, for
        every caption on screen, whether any of nine points across the wing falls inside the pill. */
     #caption { left: max(14px, env(safe-area-inset-left)); transform: none; text-align: left;
-      max-width: min(430px, 46vw); }
+      /* Back to shrink-to-fit here: this pill is docked to an edge rather than centred, so a box as
+         wide as the longest sentence it might ever hold would be a grey slab beside a short word. */
+      width: auto; max-width: min(430px, 46vw); }
   }
   /* --- the bottom band, last: at equal specificity the later rule is the one that wins, which is
      how the two blocks above get their card heights and how this one gets the caption. ---------- */

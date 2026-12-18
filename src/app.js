@@ -311,14 +311,14 @@ const cam = {
 function camAnchor(g) {
   const rig = framing(cam.aspect);
   // Turning the berth through half a circle is the whole of the look-back view, and it is the only
-  // thing about the rig that the camera's own state changes. What the bank does to it is a rotation
-  // about the world's vertical, which is the one direction a bank may be answered in: it leaves the
-  // eye's height, and therefore the slope of the line of sight, exactly what a level ship gets, so the
-  // painted horizon does not move. Two laws that forgot that are on file -- the eye that climbed took
-  // 156 px of sky up a 900 px frame for one degree of right bank, and the eye that stepped sideways
-  // stretched the sight line and took 0.0034 of a half-height with it. The flight path is smoothed here
-  // because the frame is meant to ride it. Both the anchor and `camView`'s aim read the same
-  // `cam.gamma`, or the line of sight would pitch twice as hard as the eye.
+  // thing about the rig that the camera's own state changes. The bank changes nothing at all: the eye
+  // sits on the flight path and above it whatever the roll, which is what keeps both the painted
+  // horizon and the whole world outside the aircraft where the player left them. Two laws that
+  // answered the roll with the eye are on file -- the one that climbed took 156 px of sky up a 900 px
+  // frame for one degree of right bank, and the one that stepped sideways swung the compass 28.6
+  // degrees across a full bank -- and `src/cam.js` carries the arithmetic for both. The flight path is
+  // smoothed here because the frame is meant to ride it. Both the anchor and `camView`'s aim read the
+  // same `cam.gamma`, or the line of sight would pitch twice as hard as the eye.
   const o = eyeOffset(rig, g.bank, cam.gamma, g.heading, cam.psi + cam.astern * Math.PI);
   return [g.x + o.x, g.alt + o.y, g.z + o.z];
 }

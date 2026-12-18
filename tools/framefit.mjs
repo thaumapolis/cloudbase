@@ -182,18 +182,15 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   // is a half-span, so the divide happens here once rather than at every reader.
   const deckShare = band / (2 * span);
   const bodyShare = body / (2 * span);
-  // `sideways` is the eye's offset along the ship's right, which is what the turn law spends: the ship's
-  // heading is zero here, so nothing else contributes to the eye's z.
-  // The bearing the eye lies in, compared with the bearing the law asked for -- the berth turned about
-  // the world's vertical by half the bank. A bearing rather than a ratio of metres, because a rotation
-  // moves the eye along an arc and a chord read against the unturned leg comes out short: measured, the
-  // first version of this reported 30.3 degrees for a turn of 35.8, which is `atan(sin psi)` and not a
-  // fact about the camera at all.
-  // Built the way the law builds it -- the berth's own bearing turned about the vertical toward the
-  // ship's right, then stood on its head because the eye lies the other way along it -- and compared as
-  // an angle between two directions, which is the only comparison a rotation cannot hide from.
-  const expect = [-Math.cos(bank / 2) * Math.cos(yaw),
-    -Math.cos(bank / 2) * Math.sin(yaw) + Math.sin(bank / 2)];
+  // `sideways` is the eye's offset along the ship's right, and it is now always zero: the ship's
+  // heading is zero here, so nothing else contributes to the eye's z, and the eye is asked to stay on
+  // the leg. It is printed rather than dropped because it is the quantity that was the bug.
+  // The bearing the eye lies in, against the bearing the frame is allowed to look along. The answer is
+  // the berth and nothing else: whatever the roll, the eye is on the unturned leg, so the frame cannot
+  // yaw and the world cannot slide past the window when the ship rolls. The step this replaces put the
+  // eye 14 m to the side at full bank and swung the view 28.6 degrees, which every band on this page
+  // accepted as a good frame -- so the check is on the bearing itself, not on anything downstream.
+  const expect = [-Math.cos(yaw), -Math.sin(yaw)];
   const seen = [o.x / f.back, o.z / f.back];
   const yawErr = Math.atan2(expect[0] * seen[1] - expect[1] * seen[0],
     expect[0] * seen[0] + expect[1] * seen[1]);

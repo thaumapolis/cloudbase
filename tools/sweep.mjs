@@ -17,10 +17,22 @@
  *
  *   nix develop --command node tools/sweep.mjs                 # 6 headings, 1440x900
  *   nix develop --command node tools/sweep.mjs --headings 8 --box 390,844 --out .tmp/sweep
+ *   nix develop --command node tools/sweep.mjs --axis bank --steps 7
  *
  * The frames are the answer; the numbers are the index into them.
+ *
+ * `--axis bank` asks the other half of the question, and the half the second report was about: as the
+ * ship rolls, does anything that belongs to the world ride up or down the picture with it? There the
+ * day stops flying -- the roll is set on the ship and only the chase rig is advanced, with `settle` --
+ * so heading, flight-path angle, height and place are identical in every frame and the bank is the
+ * only thing that moved. `line_row` is then the number to read, and not `tilt`: the horizon is the
+ * instrument the bank is read against, and `src/cam.js` promises the frame never rolls, so a horizon
+ * that stays level and still slides down the frame as the ship rolls is exactly a sky that moves with
+ * the aircraft. Measuring the lean alone cannot see that failure, and it is why the first answer to
+ * both reports was "the frame is level" while the picture kept saying otherwise.
  */
 import path from 'node:path';
+import { MAX_BANK } from '../src/glider.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import process from 'node:process';
@@ -32,9 +44,15 @@ function arg(name, dflt) {
   return i >= 0 ? process.argv[i + 1] : dflt;
 }
 
-const headings = Number(arg('headings', 6));
-if (!Number.isInteger(headings) || headings < 2 || headings > 24) {
-  console.error(`sweep: --headings wants 2..24, got "${arg('headings', '6')}"`);
+const axis = arg('axis', 'heading');
+if (axis !== 'heading' && axis !== 'bank') {
+  console.error(`sweep: --axis wants heading or bank, got "${axis}"`);
+  process.exit(2);
+}
+const flag = axis === 'bank' ? 'steps' : 'headings';
+const count = Number(arg(flag, axis === 'bank' ? '7' : '6'));
+if (!Number.isInteger(count) || count < 2 || count > 24) {
+  console.error(`sweep: --${flag} wants 2..24, got "${arg(flag, '')}"`);
   process.exit(2);
 }
 const [width, height] = arg('box', '1440,900').split(',').map(Number);
@@ -127,35 +145,55 @@ async function measure(shot) {
 
 const start = await page.evaluate(() => window.cloudbase.world.glider.heading);
 const rows = [];
-for (let k = 0; k < headings; k += 1) {
-  const heading = start + (k * 2 * Math.PI) / headings;
-  await page.evaluate(([h, s]) => {
+for (let k = 0; k < count; k += 1) {
+  // Heading sweeps the whole compass, from wherever the cruise got to. Bank sweeps the whole
+  // envelope the controls hold, and `-MAX_BANK .. MAX_BANK` is imported rather than typed so the
+  // sweep cannot quietly stop short of the bank a player actually flies and call the result clean.
+  const value = axis === 'heading' ? start + (k * 2 * Math.PI) / count
+    : -MAX_BANK + (k * 2 * MAX_BANK) / (count - 1);
+  await page.evaluate(([ax, v, s]) => {
     const cb = window.cloudbase;
-    cb.world.glider.heading = h;
-    cb.setStick(0, 0);
-    cb.step(s);
-  }, [heading, settle]);
+    if (ax === 'heading') {
+      cb.world.glider.heading = v;
+      cb.setStick(0, 0);
+      cb.step(s);
+    } else {
+      // `settle` advances the rig and nothing else: the same afternoon, the same kilometre of air,
+      // photographed at two rolls. Advancing the day instead would let the aircraft come round on
+      // its own and put a different sky behind every frame, which is the confounder that made the
+      // bank frames on file useless for this question -- their pitch moved with their roll.
+      cb.world.glider.bank = v;
+      cb.settle(s);
+    }
+  }, [axis, value, settle]);
   const seen = await page.evaluate(() => {
     const g = window.cloudbase.world.glider;
     return { heading: g.heading, bank: g.bank, gamma: g.gamma, alt: g.alt,
       x: Math.round(g.x), z: Math.round(g.z), blind: window.cloudbase.world.blind };
   });
   const shot = (await page.screenshot()).toString('base64');
-  const file = path.join(outDir, `heading-${String(Math.round(seen.heading * 180 / Math.PI)).replace('-', 'm')}.png`);
+  const deg = Math.round((axis === 'bank' ? seen.bank : seen.heading) * 180 / Math.PI);
+  const file = path.join(outDir, `${axis}-${String(deg).replace('-', 'm')}.png`);
   writeFileSync(file, Buffer.from(shot, 'base64'));
-  rows.push({ k, deg: Math.round(seen.heading * 180 / Math.PI), ...seen, ...(await measure(shot)), file });
+  rows.push({ k, deg, ...seen, ...(await measure(shot)), file });
 }
 await browser.close();
 
 for (const r of rows) {
-  console.log(`heading ${String(r.deg).padStart(4)}deg  bank=${(r.bank * 180 / Math.PI).toFixed(1)}`
+  console.log(`${axis} ${String(r.deg).padStart(4)}deg  bank=${(r.bank * 180 / Math.PI).toFixed(1)}`
     + ` gamma=${(r.gamma * 180 / Math.PI).toFixed(1)} alt=${r.alt.toFixed(0)}m`
     + `  line_row=${String(r.row).padStart(4)}  tilt=${r.tilt.toFixed(2)}deg`
     + `  max_step=${r.max.toFixed(0)}  p90_step=${r.p90.toFixed(0)}  ${path.relative(ROOT, r.file)}`);
 }
 const tilts = rows.map((r) => r.tilt);
-console.log(`\nspread of the lean across ${rows.length} headings: ${(Math.max(...tilts) - Math.min(...tilts)).toFixed(2)}deg`
-  + `; the frame itself is level, so anything here above a couple of degrees is a line the world owns`);
+const rows_ = rows.map((r) => r.row);
+const lean = Math.max(...tilts) - Math.min(...tilts);
+const ride = Math.max(...rows_) - Math.min(...rows_);
+console.log(`\n${rows.length} ${axis} poses: the line leans across ${lean.toFixed(2)}deg`
+  + ` and rides ${ride}px (${(ride / height).toFixed(3)} of a frame height) up and down the picture.`);
+console.log('The frame is level by construction, so a lean is a line the world owns -- a seam between'
+  + ' two shaders, or grain with an orientation -- and a ride is the sky moving with the aircraft.'
+  + ' Both are reports of the same sentence, and only one of them is the bug.');
 if (errors.length > 0) {
   for (const e of errors) console.error(e);
   process.exit(1);

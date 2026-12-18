@@ -82,60 +82,62 @@ for (const [name, aspect] of VIEWPORTS) {
   }
 }
 
-// The wing has to keep a face at every bank, and the horizon must not move while it does. Both halves
-// are checked because the two defects traded against each other for two whole laws: the eye that stood
-// still was met by the wing's own plane at 27.9 degrees of bank, and the aircraft went thin in the
-// middle of the bank range; and the eye that climbed to cure it moved the painted horizon 156 px up a
-// 900 px frame, in one turn direction only. The first is an instrument that vanishes. The second is the
-// game's only reference being knocked about by the stick.
+// Two things, in the order the reports came in.
 //
-// What the turn law owes the frame, in the order the reports came in:
+// **The world may not move when the ship rolls.** The eye is asked to sit on the flight path and above
+// it, at every bank, so the frame's bearing is the ship's heading and nothing else. This is the
+// promise the game is played against: the cloud bases are where the lift is, and a rig that swings the
+// compass past the window every time the stick moves puts the aircraft between the player and the
+// thing they are reading. It is asserted directly -- the eye's offset along the ship's right, and the
+// bearing the eye lies in -- because for two laws the camera answered a roll by moving the eye, and
+// every other band on this page stayed green while it did. The last of them stepped the eye 14 m
+// sideways at full bank, which yaws a 24 m sight line by 28.6 degrees: measured off the painted frame
+// (`tools/sweep.mjs --axis bank`, 2026-12-18) the cumulus field slid 570 px across a 1440 px frame
+// between level flight and 38 degrees of bank, on a day that had not moved. That is the report: "when
+// the plane tilts, the sky tilts with it."
 //
-//   - a face, everywhere: `|graze|` at or above the render study's full-face angle at every bank, for
-//     both cameras, every viewport and every flight path. The two laws before it guarded the ends of the
-//     bank range and left the defect in the middle, where a thermal is actually circled;
-//   - no crossing at all, rather than a crossing that has been balanced: turning the eye toward the
-//     inside of the turn makes both terms of the clearance positive, so the sign of the angle never
-//     flips and there is no bank at which the wing is a wire;
-//   - a surface that opens as the ship rolls, measured as pixels of deck and a flank of fuselage rather
-//     than as an angle, because "it does not read as an aircraft" was reported about areas;
+// **The horizon may not move while the wing turns.** Its lean, because the frame must not roll, and
+// its height, because the eye is 30 m from the point the frame pivots on and half a metre of eye is
+// half a degree of world. Both are measured off two points on the horizon plane taken through the
+// renderer's own matrices, not off the law's arithmetic.
+//
+// What the aircraft owes itself, and what the camera no longer owes it:
+//
+//   - a face through the bank a thermal is circled at, at or above the render study's full-face angle,
+//     for both cameras, every viewport and every flight path -- and past that bank, at or above the
+//     angle that study called a thin thing that is still a wing. Guarding the middle of the range is
+//     the point: the two laws before this one guarded its ends and left the defect where a player is;
+//   - no crossing, rather than a crossing that has been balanced: the sign of the face angle may not
+//     flip anywhere in the bank range, or there is a bank at which the wing is a wire;
+//   - a hull that still projects a body, since past 45 degrees of bank it and the wing's line are what
+//     the aircraft is made of on screen;
 //   - a wing line that stays short of vertical, because the picture is a line and not an arrow: past 90
 //     degrees the frame would report a right turn as a left one;
-//   - the painted horizon sitting at the same height in the frame at every bank, for both cameras and
-//     every viewport. This is the promise the whole rig exists to keep: the horizon is what the bank is
-//     read against, and the frame pivots on the ship, so half a metre of eye is half a degree of world;
 //   - the law's own reported angle agreeing with the projected mesh, which is the check that would have
-//     caught both of the sign errors this rig has had -- a berth swung by half a circle and a wing rolled
-//     the other way round each look plausible in the algebra and put the eye under the wing;
-//   - the wingtip inside the frame, because the eye moves toward the down wing, and that is the tip most
-//     likely to be pushed out.
+//     caught both of the sign errors this rig has had -- a berth swung by half a circle and a wing
+//     rolled the other way round each look plausible in the algebra and put the eye under the wing;
+//   - the wingtip inside the frame. `RISE_OF_BACK` now buys the face angle, and a taller eye pushes the
+//     down wingtip out, which is where this rig first fails when it is overfed.
 //
 // The sweep covers bank, flight-path angle, viewport and camera. Five things, kept as five:
 //
-//   - the painted horizon sitting at the same height in the frame at every bank, for both cameras and
-//     every viewport. This is the promise the whole rig exists to keep: the horizon is what the bank
-//     is read against, and the frame pivots on an aim 30 m from the eye, so half a metre of eye is
-//     half a degree of world. It is measured off two points on the horizon plane projected with the
-//     renderer's own matrices, and today it does not move by a representable amount;
-//   - the wing's angle to the eye, in four parts, because the frame pivots on an aim 60 m from the eye
-//     and no angle may be bought with eye movement: a face through level flight at every speed in the
-//     polar; the *same* angle at a given bank whatever the flight path; a *crossing* rather than a
-//     plateau where the wing plane sweeps through the berth, and no earlier than the bank a cruise turn
-//     reaches; and the angle recovered on the belly past 60 degrees of bank;
-//   - the law's own reported angle agreeing with that measurement, which is the check that would have
-//     caught both of the sign errors this rig has had -- a berth swung by half a circle and a wing
-//     rolled the other way round each look plausible in the algebra and put the eye under the wing;
-//   - the eye meeting the flight line at an angle, because the other way to buy a grazing angle is to
-//     stand where the wing, the tailplane and the fin all arrive on top of one another, and the
-//     aircraft stops being an aircraft;
-//   - the wingtip inside the frame, because `RISE_OF_SIDE` is bought with the ship's place in the
-//     picture, and a taller eye pushes the wing further out at full bank.
-
+//   - the frame's bearing, at every bank, equal to the berth;
+//   - the painted horizon, level and at a height the bank cannot move;
+//   - the wing's face angle, in four parts: through level flight at every speed in the polar, the same
+//     at a given bank whatever the flight path, a crossing rather than a plateau where the wing plane
+//     sweeps through the berth, and the angle recovered on the belly past 60 degrees;
+//   - the areas -- deck and hull -- because "it does not read as an aircraft" was reported about pixels;
+//   - the wingtip inside the frame.
+//
 // `observed 2026-12-17`, from renders of one wing at labelled attitudes: 0.2 and 4.2 degrees off the
 // wing's own plane read as a wire, 6.2 as a thin thing that is still a wing, and from 10.2 upward the
 // whole sunlit span is on it. Ten is the first of those that does not depend on how close you hold the
 // phone, so it is the bar at full bank, where the eye is under the wing with the sky behind it.
 const FULL_FACE_DEG = 10;
+// The step below it in the same study, and the floor past the bank a thermal is circled at: 6.2 degrees
+// reads as a wing and 4.2 does not. Where the controls stop -- 57.3 degrees, `MAX_BANK` -- the eye at
+// `RISE_OF_BACK` 0.30 delivers 8.9 degrees on a monitor and 10.2 on a phone held upright.
+const THIN_WING_DEG = 6.2;
 // The flight paths the game is actually flown at, from the instrument pilot's own days rather than
 // from the trim table: 10,739 samples across days 1 and 2 put the median glide at -1.4 degrees (a
 // 41.8:1 sailplane cannot do much else), the fifth percentile at -7 and -10, the steepest tenth of
@@ -162,8 +164,6 @@ let worstDeck = 1;
 let worstDeckAt = '';
 let worstBody = 1;
 let worstBodyAt = '';
-let worstDeckSteep = 1;
-let worstBodySteep = 1;
 let worstPitch = 0;
 let worstPitchAt = '';
 for (const [name, aspect] of VIEWPORTS) {
@@ -177,16 +177,25 @@ for (const [name, aspect] of VIEWPORTS) {
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees:`
           + ` the camera's law reports ${eye.graze.toFixed(3)} degrees and the projected mesh says`
           + ` ${f.graze.toFixed(3)}, so the frame is not the geometry the camera was solved against`);
-        // The face, at every bank rather than at the two ends of the range the last two laws guarded.
-        // Worst over these five flight paths, eight viewports, both cameras and the whole bank range:
-        // 13.3 degrees, in level flight on a 16:9 monitor, which is where it has always been strongest
-        // and where the law before this one was also weakest for the longest time -- the eye that stood
-        // still delivered 1.2 degrees at 27.9 degrees of bank, and the one that stepped sideways held
-        // 12.4 through the middle of the range and never opened.
-        assert.ok(f.graze >= FULL_FACE_DEG,
+        // The face, measured through the bank a thermal is circled at rather than only at the ends of
+        // the range the last two laws guarded. A standing eye buys this with `RISE_OF_BACK` and nothing
+        // else, and the curve is smooth and known -- worst face angle across all seven viewport shapes,
+        // both cameras and the five flight paths, in degrees of bank: 14.7 level, 13.5 at 20, 12.3 at
+        // 30, 10.8 at 40, 9.9 at 45, 8.9 at 50, 7.9 at 55, and 7.5 at the 57.3 the controls stop at. So
+        // the full-face bar holds to 40 degrees everywhere, and past it the wing is still a wing out to
+        // the stop, with the study's 6.2 as the line it may not cross. Buying the last two degrees back
+        // would mean a taller eye, and at `RISE_OF_BACK` 0.36 the down wingtip is already at 0.988 of
+        // the way to the frame edge, which is the other bar and the one that bites first.
+        const within = Math.abs(bank) <= MAX_BANK * 180 / Math.PI;
+        const floor = Math.abs(bank) <= 40 ? FULL_FACE_DEG : THIN_WING_DEG;
+        // Past `MAX_BANK` the aircraft cannot go, so the sweep keeps visiting those attitudes for the
+        // crossing and frame-exit checks below and asks nothing of the deck there: a floor outside the
+        // envelope is a floor nobody keeps.
+        assert.ok(!within || f.graze >= floor,
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
-          + ` wing is seen at ${f.graze.toFixed(1)} degrees off its own plane, below the angle the`
-          + ' render study called a full face, so at that bank the instrument is a wire');
+          + ` wing is seen at ${f.graze.toFixed(1)} degrees off its own plane, below the ${floor}`
+          + (Math.abs(bank) <= 40 ? ' full face the study labels'
+            : ' angle the study still calls a wing, so below it the instrument is a wire'));
         // The same claim as a difference rather than a floor: the wing has to meet the eye at the same
         // angle whether the aircraft is trimming at 78 km/h or diving at 200. Worst across the envelope
         // is reported at the end of this file; against it stands 17.5 degrees for the law that read the
@@ -229,20 +238,24 @@ for (const [name, aspect] of VIEWPORTS) {
           worstBody = f.bodyShare;
           worstBodyAt = `${name} ${which}, ${bank.toFixed(0)} degrees of bank`;
         }
-        if (Math.abs(bank) >= 60) {
-          if (f.deckShare < worstDeckSteep) worstDeckSteep = f.deckShare;
-          if (f.bodyShare < worstBodySteep) worstBodySteep = f.bodyShare;
-          assert.ok(f.deckShare >= 0.030 && f.bodyShare >= 0.20,
-            `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
-            + ` deck projects ${(100 * f.deckShare).toFixed(1)} per cent of the span and the hull`
-            + ` ${(100 * f.bodyShare).toFixed(1)} per cent, so at the bank a thermal is circled at`
-            + ' the aircraft is still a line rather than an object');
-        }
-        assert.ok(f.deckShare >= 0.012 && f.bodyShare >= 0.09,
+        // Hull first, because it does not depend on the bank: 12.1 per cent of the span is the least
+        // the fuselage projects anywhere in the envelope, and below about eleven the aircraft is a mark
+        // with a line through it whatever the wing is doing.
+        assert.ok(f.bodyShare >= 0.11,
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
-          + ` deck projects ${(100 * f.deckShare).toFixed(1)} per cent of the span and the hull`
-          + ` ${(100 * f.bodyShare).toFixed(1)} per cent, which is less aircraft than the frame is`
-          + ' supposed to give the player');
+          + ` hull projects ${(100 * f.bodyShare).toFixed(1)} per cent of the span, which is less body`
+          + ' than the frame is supposed to give the player');
+        // The deck, split where the standing eye stops having a face for it. Worst inside the envelope:
+        // 1.26 per cent at 40 degrees of bank on a phone held sideways, and 0.95 at 55 on an ultrawide,
+        // both along a -13 degree flight path. The law this replaces got 3.0 to 3.5 per cent at steep
+        // bank by putting the eye 14 m to the side -- which is the trade that was made and is now
+        // unmade, deliberately, because 2 per cent of deck was bought with the sky swinging 28 degrees
+        // past the window. What pays it back is the shape and the shading of the wing, not the rig.
+        const deckFloor = Math.abs(bank) <= 40 ? 0.011 : 0.008;
+        assert.ok(!within || f.deckShare >= deckFloor,
+          `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
+          + ` deck projects ${(100 * f.deckShare).toFixed(1)} per cent of the span, below the`
+          + ` ${(100 * deckFloor).toFixed(1)} per cent the framing holds at that bank`);
         // The wing's line is read as bank, and a line is not an arrow: the picture cannot tell a wing at
         // 95 degrees from one at -85. Measured worst 82.6 degrees, on the look-back camera at the stick's
         // own limit, so the frame reports the right turn direction for the whole envelope the model has.
@@ -250,18 +263,27 @@ for (const [name, aspect] of VIEWPORTS) {
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
           + ` wing draws itself at ${f.line.toFixed(1)} degrees across the frame, which is past vertical`
           + ' and would read as a turn the other way');
-        // The turn the law asks for, and the level flight it asks for none of: the eye is on the
-        // ship's own bearing when the wings are level -- which is the composition every golden frame on
-        // file was photographed with -- and follows half the bank from there. Measured 35.8 degrees at
-        // the stick's limit, which is where a chase plane sits to film a thermal.
-        assert.ok(Math.abs(f.yawErr) <= 0.05,
+        // The promise that ends the "the sky tilts with the plane" reports, and the one every other
+        // number on this page failed to notice: the bearing the eye lies in is the berth, at every bank,
+        // so the frame cannot swing the world sideways when the ship rolls. Measured as an angle rather
+        // than as metres because the last law's defect was a rotation, and a chord read against the
+        // unturned leg comes out short of it -- that version reported 30.3 degrees for a swing of 35.8.
+        // The law this replaces delivered 28.6 degrees here at the stop, and 14 at the bank a thermal is
+        // circled at; the band is a hundredth of a degree, which is what a level frame is worth.
+        assert.ok(Math.abs(f.yawErr) <= 0.01,
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
-          + ` eye lies ${f.yawErr.toFixed(2)} degrees off the bearing the berth turns to, so the eye`
-          + ' is not where the law says it is');
-        assert.ok(f.reach <= 0.95,
+          + ` eye lies ${f.yawErr.toFixed(2)} degrees off the ship's own bearing, so rolling the aircraft`
+          + ' turns the picture with it and the sky moves');
+        // The wingtip stays in the picture, which is what `RISE_OF_BACK` is now rationed by: the taller
+        // eye that buys the face angle also throws the down wing outward. Worst inside the envelope is
+        // 0.86 of the way to the edge (a look-back frame at the stop); at 0.36 it was 0.988. Past the
+        // bank the controls hold the margin relaxes to "still on frame", because an attitude nobody can
+        // fly is not a promise anybody keeps.
+        assert.ok(f.reach <= (within ? 0.95 : 1.0),
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: a`
-          + ` wingtip reaches ${f.reach.toFixed(3)} of the way to the frame edge, and buying the`
-          + ' angle with eye movement must not be what pushes it out');
+          + ` wingtip reaches ${f.reach.toFixed(3)} of the way to the frame edge${within ? ', and'
+            : ' -- it is off it, and'}`
+          + ' buying the face angle with a taller eye must not be what pushes it out');
         // The fifth: which way the frame leans, read off the horizon this basis would paint rather
         // than off the basis. The frame does not roll, because a roll tips the horizon and the wing
         // by the same amount -- it buys no bank and spends the one reference the picture carries.
@@ -326,9 +348,12 @@ let horizonWorstAt = '';
 // Held to the measured shape of it -- it climbs as the glide steepens, worst 0.077 of a half-height in
 // level flight, 0.12 at the median glide the days are flown at, 0.28 at -7 degrees, 0.46 at -13 -- and
 // with it the promise that makes that a picture rather than a problem: the ship itself stays between
-// minus 0.43 and minus 0.24 of a half-height across the whole envelope, so what rises past it is the
-// ground and not the aircraft leaving the frame. An edit that fails here has changed what the frame
-// says about descending, which is worth a deliberate look rather than a changed number.
+// minus 0.45 and minus 0.39 of a half-height across the whole envelope -- measured, all eight viewports
+// and five flight paths -- so what rises past it is the ground and not the aircraft leaving the frame.
+// The band sits where `RISE_OF_BACK` 0.30 puts it: a taller eye buys the wing's face angle and spends
+// the ship's place in the picture, and 0.09 of a half-height, 40 px down a 900 px frame, is the price.
+// An edit that fails here has changed what the frame says about descending, or moved the eye again, and
+// either is worth a deliberate look rather than a changed number.
 {
   const byGamma = GAMMAS.map((gamma) => {
     let hi = -Infinity;
@@ -342,7 +367,7 @@ let horizonWorstAt = '';
       centreHi = Math.max(centreHi, f.centre.y);
       centreLo = Math.min(centreLo, f.centre.y);
     }
-    assert.ok(centreLo > -0.43 && centreHi < -0.24,
+    assert.ok(centreLo > -0.50 && centreHi < -0.34,
       `at flight path ${gamma} degrees the ship sits between ${centreLo.toFixed(3)} and`
       + ` ${centreHi.toFixed(3)} of the half-height, outside the band the framing holds -- the aircraft`
       + ' is sliding out of its own picture as the speed changes');
@@ -499,8 +524,7 @@ console.log(`framing: ${VIEWPORTS.length} viewports x ${BANKS.length} banks hold
   + ` turning the eye no more than ${worstStep.toFixed(2)} m per degree of bank (${stepAt});`
   + `; the same bank reads within ${worstPitch.toFixed(1)} degrees across the flown speed range`
   + ` (${worstPitchAt}), the narrowest aircraft on the sweep is ${(100 * worstDeck).toFixed(1)} per cent of deck`
-  + ` (${worstDeckAt}) and ${(100 * worstBody).toFixed(1)} per cent of hull (${worstBodyAt}), and in`
-  + ` the steep half ${(100 * worstDeckSteep).toFixed(1)} and ${(100 * worstBodySteep).toFixed(1)}`);
+  + ` (${worstDeckAt}) and ${(100 * worstBody).toFixed(1)} per cent of hull (${worstBodyAt})`);
 
 // --- one key held for eight seconds has to stay inside the picture -----------------------------
 //
