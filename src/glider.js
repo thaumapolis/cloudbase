@@ -224,6 +224,9 @@ export class Glider {
     // standing on the runway at nine hundred metres.
     this.ground = ground;
     this.rollRate = 0;
+    /** rad/s, how fast the nose is swinging. The chase camera has to lead by exactly this much or
+     *  it trails a steady turn by a distance nobody can see. */
+    this.turnRate = 0;
     this.flying = true;
     /** @type {Landing|null} The way it arrived on the ground, or null while still flying. */
     this.landed = null;
@@ -326,7 +329,11 @@ export class Glider {
     // sign here is the whole difference between a glider and a braking one, and it was upside
     // down once -- descending decelerated the ship twice as fast as level flight did.
     this.v = clamp(this.v + (-G * Math.sin(this.gamma) - dragPerMass) * dt, 8, GLIDER.vne * 1.05);
-    this.heading += (G * Math.tan(this.bank) / Math.max(this.v, 6)) * dt;
+    // A coordinated turn: the nose swings at `g tan(bank) / v`, and that same number is what a
+    // camera following the heading has to lead by. Named rather than inlined because `src/app.js`
+    // asks for it, and a second copy of the law over there would be a second law.
+    this.turnRate = (G * Math.tan(this.bank)) / Math.max(this.v, 6);
+    this.heading += this.turnRate * dt;
 
     this.alt += (this.v * Math.sin(this.gamma) + wAir) * dt;
     this.x += (this.v * Math.cos(this.gamma) * Math.cos(this.heading) + d.x) * dt;

@@ -329,6 +329,10 @@ function camInit() {
   cam.ready = true;
 }
 
+/** How fast the chase rig chases, 1/s. The heading lead below divides by this, so one number sets
+ *  both how quickly the eye arrives and how far ahead of the ship it aims. */
+const CAM_TRACK = 2.6;
+
 /** @param {number} dt @returns {void} */
 function camStep(dt) {
   const g = need(world.glider, 'flight');
@@ -338,11 +342,20 @@ function camStep(dt) {
   // 15 m wing and an eye 26 m back that puts the wingtip almost against the lens: a hard bank
   // then photographs a needle bisecting the frame, which is how the last screenshot review read.
   // At 42 m the whole planform is in shot and still close enough to see the bank in the wings.
-  cam.psi += wrapAngle(g.heading - cam.psi) * (1 - Math.exp(-2.6 * dt));
+  //
+  // The rig is a first-order tracker, and a first-order tracker aimed at where the heading *is*
+  // trails a steady turn by `rate / lambda`: at the 42 deg/s a 45 degree turn at cruise is, with
+  // lambda 2.6 that is a lag of 16 degrees, and 16 degrees at a 30 m berth is 8 m of eye swung
+  // sideways. That is where the sailplane went thin. A sustained turn is not a transient to be
+  // waited out -- a thermal is forty seconds of it -- so the tracker is aimed at the heading the
+  // ship is about to have, which cancels the steady-state error and leaves the smoothing, and with
+  // it the rejection of turbulence, exactly as it was.
+  cam.psi += wrapAngle(g.heading + g.turnRate / CAM_TRACK - cam.psi)
+    * (1 - Math.exp(-CAM_TRACK * dt));
   // The pitch the camera follows is the flight path, at the heading's rate: cruise to a dive is
   // seconds, which this tracks, and the phugoid and the short period are the frame's own motion
   // rather than something it has to chase. `camView` aims along the same smoothed angle.
-  cam.gamma += (g.gamma - cam.gamma) * (1 - Math.exp(-2.6 * dt));
+  cam.gamma += (g.gamma - cam.gamma) * (1 - Math.exp(-CAM_TRACK * dt));
   // About a second to come about: slow enough to read as the camera moving, quick enough not to feel
   // like a page turn. It rides the rig's own clock, so a pose arrives at the same view however long
   // the screenshot round trip takes.
