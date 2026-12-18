@@ -621,45 +621,65 @@ void main() {
   // you that way reads as paint on a window. The eye is what makes 8 km of air stand still.
   float fall = (VEIL_H - uEye.y) / max(d.y, 0.02);
   vec2 p = (uEye.xz + d.xz * fall) / VEIL_CELL - wd * (uTime * uWind.z / VEIL_CELL);
-  // Cross-wind the cells are a kilometre across and along it seven times that, which is what a
-  // wind-stretched streak is. The wide threshold band is deliberate: a cirrus edge has no edge, and
-  // the narrow one made every patch a hard scrape across the blue.
-  vec2 q = vec2(dot(p, vec2(wd.y, -wd.x)) * 2.4, dot(p, wd) * 0.42);
-  // How big the lattice is on the screen: 1 / cells is a cell's width in pixels. The three octaves
-  // carry detail down to a fifth of a cell, and wherever a cell falls under a few pixels that detail
-  // beats the pixel grid instead of averaging into the blue -- a fan of hairlines over the whole sky
-  // whose spokes lean wherever the nose happens to point. That grain is what both operator reports
-  // described: "horizontal-ish lines that are supposed to be a sky effect, but they turn with the
-  // airplane", and three weeks later "when the plane tilts, the sky tilts with it". The frame itself
-  // provably does not roll -- same instant, plus and minus 45 degrees of bank, and the sky band
-  // comes out bit-identical -- so a grain carrying an orientation of its own was the one thing left
-  // that could lean.
+  // Cross-wind the cells are fifteen hundred metres across and along it five kilometres, which is
+  // what a wind-stretched streak is. It was seven times, and seven times drew hairlines: a streak
+  // two degrees wide with a hard edge is a mark on the picture rather than a thing in the air.
+  // The wide threshold band is deliberate: a cirrus edge has no edge, and the narrow one made every
+  // patch a hard scrape across the blue.
+  vec2 q = vec2(dot(p, vec2(wd.y, -wd.x)) * 1.7, dot(p, wd) * 0.52);
+  // How big the lattice is on the screen: 1 / cells is a cell's width in pixels. Wherever a cell
+  // falls under a few pixels its detail beats against the pixel grid instead of averaging into the
+  // blue -- a fan of hairlines whose spokes lean wherever the nose happens to point.
   //
-  // So each octave lets go at its own scale, under eight pixels it starts to go and by four it is
-  // gone, and the sum is renormalised so the layer keeps its colour while it loses its detail.
+  // Both operator reports describe that fan: "horizontal-ish lines that are supposed to be a sky
+  // effect, but they turn with the airplane", and three weeks later "when the plane tilts, the sky
+  // tilts with it". The frame provably does not roll: tools/sweep.mjs --axis bank holds heading,
+  // flight-path angle, height and place and moves the bank alone, and the clear sky above the
+  // horizon then differs by 0.15 of a grey level out of 255 at minus and at plus 57 degrees of
+  // bank -- that is the frame's own per-pixel dither, not a feature. Whatever leaned leaned
+  // regardless of the bank, so it carried its own orientation, and only the veil has one. Retiring
+  // the octaves' detail was tried first and did not fix it: the fan was still whole in every
+  // picture. Two things were wrong. This is the first -- three octaves of a lattice stretched seven
+  // ways, now one octave with barely a grain on top -- and the mask below is the second.
+  //
+  // Each octave still lets go at its own scale, under eight pixels it starts to go and by four it
+  // is gone, and the sum is renormalised so the layer keeps its colour while it loses its detail.
   // Unresolved cirrus is haze, and the haze is already in airMass; that is why this goes to nothing
   // rather than to a fixed wash, which would be a second horizon for the ground to reconcile with.
   float cells = length(fwidth(q));
-  float w0 = 0.60 * (1.0 - smoothstep(0.12, 0.25, cells));
-  float w1 = 0.30 * (1.0 - smoothstep(0.12, 0.25, cells * 2.7));
-  float w2 = 0.10 * (1.0 - smoothstep(0.12, 0.25, cells * 6.1));
+  float w0 = 0.82 * (1.0 - smoothstep(0.12, 0.25, cells));
+  float w1 = 0.15 * (1.0 - smoothstep(0.12, 0.25, cells * 2.7));
+  float w2 = 0.03 * (1.0 - smoothstep(0.12, 0.25, cells * 6.1));
   float sum = w0 + w1 + w2;
   float veil = sum < 1e-4 ? 0.0
     : smoothstep(0.44, 0.92, (vnoise(q) * w0 + vnoise(q * 2.7 + 5.3) * w1 + vnoise(q * 6.1) * w2) / sum)
       * smoothstep(0.035, 0.30, d.y)
       * (0.30 + 0.70 * smoothstep(2.0, 7.0, uWind.z));
-  // How much of the layer is there at all, over thirty kilometres. A veil drawn wherever the wind
-  // blows is a fan with every spoke intact, and an evenly spoked fan is a drawing rather than a
-  // sky: ice comes and goes in bands, and the gaps are what make the streaks read as weather. The
-  // mask rides the same plane -- the same fall, the same drift -- or it would slide over the
-  // streaks it is supposed to be hiding. Its cells are fourteen times wider than the streaks', so
-  // the fade that retires the detail retires the mask long after.
-  float deck = vnoise(p / 14.0) * 0.7 + vnoise(p / 5.3 + 11.7) * 0.3;
-  veil *= smoothstep(0.40, 0.70, deck) * (1.0 - smoothstep(0.12, 0.25, length(fwidth(p)) / 5.3));
+  // How much of the layer is there at all. A veil drawn wherever the wind blows is a fan with
+  // every spoke intact, and an evenly spoked fan is a drawing rather than a sky: ice comes and goes
+  // in bands, and the gaps are what make the streaks read as weather.
+  //
+  // This mask was the second thing wrong with the fan, and the comment above it was the reason
+  // nobody saw it: the cells were fourteen and five times VEIL_CELL, thirty-six and fourteen
+  // kilometres, and the sky's own footprint on the veil plane is 7.2 km at forty-five degrees of
+  // elevation and 41 km at ten -- so overhead, where the fan was worst, both
+  // noises were read inside a single lattice cell. deck was one number across the whole upper
+  // sky. A constant mask cuts nothing, and the mask written to break the fan is the reason the fan
+  // was unbroken. Its cells are now three and a half kilometres and one and a half, which is the
+  // size a patch of cirrus is, and the sky has gaps in it where it used to have spokes.
+  //
+  // The mask rides the same plane -- the same fall, the same drift -- or it would slide over the
+  // streaks it is supposed to be hiding.
+  float deck = vnoise(p * 0.75) * 0.72 + vnoise(p * 1.6 + 11.7) * 0.28;
+  veil *= smoothstep(0.42, 0.66, deck) * (1.0 - smoothstep(0.12, 0.25, length(fwidth(p)) / 5.3));
   // Ice crystal scatters everything, so a veil is the same colour as the sky behind it and merely
   // lighter -- lifting the blue rather than mixing white into it keeps the patches aloof instead of
-  // foggy, which is the difference between a high veil and weather closing over.
-  col = mix(col, col * 1.18 + vec3(0.085, 0.095, 0.115), veil * 0.34);
+  // foggy, which is the difference between a high veil and weather closing over. The lift and the
+  // weight both came down by a fifth with the patches, which is measured rather than chosen: the
+  // standard deviation of a clear patch of sky went from 15.50 grey levels to 15.18, where the same
+  // sky with the veil switched off is 14.89 -- so the veil is worth 2.9 levels where it was worth
+  // 4.3, and the difference between those two is the fan.
+  col = mix(col, col * 1.16 + vec3(0.08, 0.09, 0.11), veil * 0.30);
   float s = max(dot(d, uSun), 0.0);
   // The disc and its inner glare -- the sky's alone, because nothing on the ground is ever
   // along the same ray as the sun. Everything about the airmass itself is in airMass now.
@@ -976,7 +996,7 @@ void main() {
   // in metres of ground, because two hundred metres means one thing beside a farm and another
   // inside a parish of four-hundred-metre paddocks.
   float across = min(g.x, g.y) / max(px, 1.0e-3);
-  col = mix(col, crop(hash(floor(R / 1900.0))), 1.0 - smoothstep(1.6, 4.0, across));
+  col = mix(col, crop(hash(floor(R / 1900.0))), 1.0 - smoothstep(2.6, 6.5, across));
 
   // Woods.  The steep ground kept its trees because nobody could plough it; the flat ground has
   // plantations of its own.  Canopy ink at the near end, so a wood is a texture rather than a
