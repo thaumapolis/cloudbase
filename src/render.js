@@ -575,8 +575,22 @@ void main() {
   // by eight hundredths -- the relation the pasture has, a shade drier and paler -- turns it into a
   // field with a hedge round it, and the fill can then stay at full strength, which is the whole of
   // what makes it read as mown rather than as somebody's other crop.
+  //  Full strength, and that is the whole of this change.
+  //
+  //  It used to be mixed at 0.85, which leaves a sixth of the hedgerows, the lanes and the
+  //  cultivation rows showing THROUGH the airfield -- so the patch carried both its own smooth tone
+  //  and somebody else's boundaries, and from three hundred metres that is not a field, it is a
+  //  lens.  Cropping the card frame and looking at it says so plainly: the surrounding patchwork is
+  //  legible inside the hedge, and it is the only reason the oval read as a film over the land.
+  //
+  //  The four passes over this before today all moved the COLOUR, and the comments there record
+  //  four measured rejections.  Two more were spent today trying to make the patch inherit the
+  //  ground under it instead -- once the field's own tone, which carries the headland and so painted
+  //  the field grid straight on through the oval, and once the parish's tone, which made a big
+  //  yellow plate in a parish of rape.  Both are gone.  The colour was never the fault: a mown field
+  //  IS a different colour from the standing crops round it, and the translucency was the artefact.
   vec3 sward = vec3(0.470, 0.512, 0.330) * (0.93 + 0.14 * vnoise(P * 0.012 + 3.3));
-  col = mix(col, sward, (1.0 - smoothstep(0.94, 1.0, oval)) * 0.85);
+  col = mix(col, sward, 1.0 - smoothstep(0.96, 1.02, oval));
   // The boundary, which is the whole of the difference between an airfield and the weather.
   //
   // Without it this was a soft-edged pale patch, and the frame measured 130 of 255 inside against
