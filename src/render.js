@@ -396,6 +396,19 @@ vec2 fieldScale(vec2 r) {
 // beside it happens to measure. It used to be asked as a fraction of the field -- up to 0.032, so
 // 14 m either side on a big one -- and at a hundred and eighty metres the map was a grid of dark
 // channels wide enough to be lanes.
+/**
+ * How much of a wobble of this wavelength the pixel is allowed to keep.
+ *
+ * A fixed frequency written in the world is a frequency nobody sampled. Once a pixel spans a
+ * decent fraction of the wave, the one value it draws is a lottery, and a lottery of greens looks
+ * like sand: the band of ground above the airfield, four or five kilometres out, was speckled with
+ * exactly that on 2026-12-18. The amplitude is what has to fall, so that what is left is the mean
+ * the pixel should have averaged rather than a sample it was never entitled to take.
+ */
+float keep(float metres, float px) {
+  return 1.0 - smoothstep(0.25 * metres, 0.55 * metres, px);
+}
+
 float hedgeCoverage(vec2 q) {
   vec2 g = fieldScale(q);
   float edge = min(min(fract(q.x / g.x), 1.0 - fract(q.x / g.x)) * g.x,
@@ -455,8 +468,10 @@ void main() {
   // a hundred and sixty metres of it on top: a field is never one colour, and it is the flat square
   // that reads as a quilt -- muting the palette between neighbours cannot fix a shape with nothing
   // inside it.
-  col *= 0.92 + 0.16 * vnoise(P * 0.0125);
-  col *= 0.94 + 0.13 * vnoise(P * 0.0042 + 11.7);
+  // Both are mixed against the flat they would become, so the amplitude retiring is the pattern
+  // averaging out rather than the ground losing a fifth of its light.
+  col *= mix(1.0, 0.92 + 0.16 * vnoise(P * 0.0125), keep(80.0, px));
+  col *= mix(1.0, 0.94 + 0.13 * vnoise(P * 0.0042 + 11.7), keep(160.0, px));
   // What is growing is not uniform across a field. A crop goes in in loads, the mix changes
   // between years, and the corner that drains badly stays a darker green right into autumn. From
   // nine hundred metres this is the difference between a field and a painted square, and a
@@ -550,14 +565,28 @@ void main() {
 
   // Past a few hundred metres of ground per pixel a field is smaller than a pixel.  What reaches
   // the eye is the parish average, not a mosaic of it.
-  col = mix(col, crop(hash(floor(R / 1900.0))), smoothstep(60.0, 700.0, px));
+  // A field that is smaller than the pixel does not become invisible, it becomes a lottery, and
+  // the ticket drawn is whichever field the pixel centre happened to land in: the band of parish
+  // four or five kilometres out was a dither of bright and dark rectangles because of nothing else.
+  // What has to fall is the difference between neighbours, measured in pixels of field rather than
+  // in metres of ground, because two hundred metres means one thing beside a farm and another
+  // inside a parish of four-hundred-metre paddocks.
+  float across = min(g.x, g.y) / max(px, 1.0e-3);
+  col = mix(col, crop(hash(floor(R / 1900.0))), 1.0 - smoothstep(1.6, 4.0, across));
 
   // Woods.  The steep ground kept its trees because nobody could plough it; the flat ground has
   // plantations of its own.  Canopy ink at the near end, so a wood is a texture rather than a
   // sticker, and no straight edges anywhere -- a square of trees is the shape a hash makes.
   float canopy = vnoise(P * 0.0016) * 0.68 + vnoise(P * 0.0075 + 8.2) * 0.32;
-  float wood = smoothstep(0.50, 0.66, canopy) * (0.35 + 0.65 * smoothstep(0.055, 0.20, slope));
-  col = mix(col, vec3(0.075, 0.145, 0.088) * (0.86 + 0.28 * vnoise(P * 0.035)), wood * 0.9);
+  // A wood is a decision made on a hundred-and-thirty-metre clump of ground, and a threshold on it
+  // is the worst possible thing to do to a pattern that has stopped resolving: it turns the whole
+  // distance into speckle at the boundary between trees and fields. Widening the same threshold is
+  // what an area average does -- the far pixels do not lose the woods, they get the proportion.
+  float spread = 0.55 * (1.0 - keep(133.0, px));
+  float wood = smoothstep(0.50 - spread, 0.66 + spread, canopy)
+             * (0.35 + 0.65 * smoothstep(0.055, 0.20, slope));
+  col = mix(col, vec3(0.075, 0.145, 0.088)
+    * mix(1.0, 0.86 + 0.28 * vnoise(P * 0.035), keep(29.0, px)), wood * 0.9);
 
   // The river: same centreline the physics cut its valley with, dark water with hedgerow banks.
   float rz = 8200.0 + 2300.0 * sin(P.x * 0.00028) + 850.0 * sin(P.x * 0.00073 + 1.7);
@@ -624,7 +653,8 @@ void main() {
   //  the field grid straight on through the oval, and once the parish's tone, which made a big
   //  yellow plate in a parish of rape.  Both are gone.  The colour was never the fault: a mown field
   //  IS a different colour from the standing crops round it, and the translucency was the artefact.
-  vec3 sward = vec3(0.470, 0.512, 0.330) * (0.93 + 0.14 * vnoise(P * 0.012 + 3.3));
+  vec3 sward = vec3(0.470, 0.512, 0.330)
+    * mix(1.0, 0.93 + 0.14 * vnoise(P * 0.012 + 3.3), keep(83.0, px));
   col = mix(col, sward, 1.0 - smoothstep(0.96, 1.02, oval));
   // The boundary, which is the whole of the difference between an airfield and the weather.
   //
