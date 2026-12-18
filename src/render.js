@@ -1025,6 +1025,69 @@ float chordThrough(vec3 u, vec3 axes, vec3 ray) {
   return 2.0 * sqrt(max(B * B - A * C, 0.0)) / max(A, 1e-9);
 }
 
+//  Metres of this pile between one point and the skin towards the sun.
+//
+//  The same ellipsoid solve as chordThrough, taken one way round instead of both: of the two roots
+//  of |u + t sun/a| = 1 the larger is the exit on the sunward side, so it is the depth the beam had
+//  to fall to reach this droplet.  t is world metres for the same reason chordThrough says it is --
+//  the direction entering here is a unit WORLD direction, so the parameter along it is metres even
+//  though the three axes are not equal.
+//
+//  This replaces the Lambert law this shader used to light its piles with, and the reason it
+//  replaces it is worth keeping.  dot(normal, sun) is a fact about an ORIENTED SURFACE.  A cloud is
+//  not a surface: it is a heap of droplets, and the light any one of them has depends on how much
+//  cloud sits between it and the sun, which the drawn shell knows nothing about.  Lighting a volume
+//  with a surface law means the brightness of a cumulus answers to where the CAMERA is standing
+//  relative to the sun, and measured on the card frame that is exactly what it did -- six poses
+//  across a flight hour, sun high and ground brilliant, every pile mid-grey, mean luminance 140
+//  against a sky at 104.  A cumulus on a bright afternoon is the brightest thing in the sky.
+float sunDepth(vec3 u, vec3 axes, vec3 sun) {
+  vec3 ss = sun / axes;
+  float A = dot(ss, ss);
+  float B = dot(u, ss);
+  float C = dot(u, u) - 1.0;
+  return max(-B + sqrt(max(B * B - A * C, 0.0)), 0.0) / max(A, 1e-9);
+}
+
+//  The share of the sunlight that left the pile towards the eye, for one scattering order.
+//
+//  A droplet at depth dSun under the skin holds exp(-sigma dSun) of the beam.  The eye sees it back
+//  out through exp(-sigma s), s along the view ray; and walking INTO the pile along that ray
+//  changes the depth to the sun by mu s, mu being the cosine between the ray and the sun.  The
+//  product is exp(-sigma dSun) exp(-sigma s (1 - mu)), whose integral over the pixel's chord has a
+//  closed form -- and multiplied by sigma, because that is what a scattering event takes out of the
+//  beam per metre, the sigma cancels the one in the denominator and what is left is this:
+//
+//      share = exp(-sigma dSun) (1 - exp(-sigma chord (1 - mu))) / (1 - mu)
+//
+//  Read what it does before reading anything else, because all four hand-written terms this replaces
+//  were groping at these three sentences:
+//
+//    Sun behind the aircraft (mu = -1): the exponent is 2 sigma chord, so only the front
+//      visibility-length of the pile gets a vote.  A cumulus is white where the sun hits it, and
+//      what you see of it is its skin, which is why the front rules.
+//    Sun ahead (mu -> 1): the exponent dies and the whole chord votes at the ENTRY attenuation --
+//      and the entry attenuation of the skin facing away from the sun is the depth of the pile.  So
+//      the body darkens as the air behind it brightens, which is the BACKLIT measurement this shader
+//      used to patch with a multiply, and the narrow band where the skin curls round into the lit
+//      part stays bright on its own: the silver edge, which used to be a highlight pasted on.
+//    Under a pile: the depth to the sun is the height of the pile, so a base is dark for the same
+//      reason a floor is dark indoors, and dark by exactly as much as the cloud is thick -- which is
+//      the instrument this game is flown with, arriving out of the law instead of out of vAlt.
+//
+//  Thin piles fall out too: as sigma chord goes to zero the share goes to sigma chord with it, so a
+//  puff with little water in it is faint, and no separate weight had to be asked to believe that.
+//
+//  WHAT THIS IS NOT: a solution of the transfer equation.  It is single scattering, plane-parallel
+//  across one chord, with the envelope's own ellipsoid standing in for the curved skin.  The three
+//  orders this is summed over are not three bounces of light but three attenuations of one guess,
+//  and their weights are the three free parameters left here -- see ORDERS below.
+float sunShare(float sigma, float dSun, float chord, float k) {
+  k = max(k, 1e-3);
+  float t = sigma * chord * k;
+  return exp(-sigma * dSun) * (1.0 - exp(-t)) / k;
+}
+
 void main() {
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vView);
@@ -1098,22 +1161,43 @@ void main() {
   // read as cast aluminium.
   vec3 tilt = (e1 * slope1 + e2 * slope2) * 0.22;
   N = normalize(N - tilt * min(1.0, 0.45 / max(length(tilt), 1e-4)));
-  float wrap = pow(clamp(dot(N, uSun) * 0.5 + 0.5, 0.0, 1.0), 1.2);
-  // Cloud is a multiply-scattering medium: never black, and its terminator is soft.  A lambert cut
-  // at ninety degrees is what makes a shaded sphere look like a ball and not like a cloud.
-  vec3 col = mix(uShade, uSunTint, wrap);
-  // The hollow between two lobes keeps its shadow whether or not the face is in the sun, because a
-  // hollow is shadow; the crown takes a little more light, and only in the sun.  The bright half is
-  // deliberately the weaker of the two -- an even split puts a highlight on every lobe, and a cloud
-  // has no highlight on any lobe, because it is not a balloon.
-  col *= 1.0 - 0.34 * (1.0 - smoothstep(0.18, 0.50, det)) * mix(0.45, 1.0, wrap);
-  col += uSunTint * smoothstep(0.58, 0.90, det) * wrap * 0.07;
+  //  HOW MUCH CLOUD THIS PIXEL CROSSES, AND HOW MUCH LIGHT IT FINDS THERE.
+  //
+  //  Asked here, at the top, rather than down with the alpha, because the colour and the covering
+  //  are one medium's two answers and must be the same medium: the optical depth of a pixel and the
+  //  water in it are asked for once and spent twice.
+  float solidity = clamp((vThin - BLIND_FLOOR) / BLIND_SPAN, 0.0, 1.0);
+  float chord = chordThrough(vUnit, vAxes, ray);
+  float sigma = solidity / BLIND_VIS;
+  float mu = clamp(dot(ray, uSun), -1.0, 1.0);
+  //  A crest stands between the sun and the hollow behind it, so the field that breaks the skin
+  //  breaks the DEPTH too: a dip is further under the beam than a bump by its own height over
+  //  ground.  One visibility length of shadow across the whole swing of det is the scale at which
+  //  lobes read as lobes -- less and the pile is one tone, more and it is gravel.
+  float dSun = max(sunDepth(vUnit, vAxes, uSun) + (0.5 - det) * 260.0, 0.0);
+  //  Three attenuations of one beam, standing in for light that scattered once or twice and came
+  //  back shallower and softer than it went in: multiply scattering carries sunlight under a cloud's
+  //  own horizon, and with only the first term the shaded side of a thick pile is black.  The
+  //  weights sum to one so that the sunlit skin of a fed pile is uSunTint and nothing past it, and
+  //  they are the visible tuning left in this shader -- everything else here is arithmetic.
+  //  The one free term multiplied in is the phase, and it goes FORWARD only: mu squared is the same
+  //  number looking into the sun and looking away from it, and there is no physics behind brightening
+  //  the antisolar half of the compass.  max() before the square, so a pile seen with the sun on the
+  //  pilot's tail is lit by what the depth law says and by nothing else.
+  float orders = 0.50 * sunShare(sigma, dSun, chord, 1.0 - mu) * mix(0.86, 1.5, max(mu, 0.0) * max(mu, 0.0))
+               + 0.31 * sunShare(sigma * 0.45, dSun, chord, 1.0)
+               + 0.19 * sunShare(sigma * 0.17, dSun, chord, 1.0);
+  //  The sky is a light as well, and a wide one -- it is why a cloud's dark side is a lit blue-grey
+  //  and not a hole, and why a base takes the colour of the haze it hangs over.
+  vec3 col = uSunTint * orders + uShade * (0.30 + 0.20 * (N.y * 0.5 + 0.5));
   // A cumulus floor is in its own shadow.  How dark it is, and how far up the grey climbs, is how
   // thick the cloud is -- and that is the instrument for how hard the lift underneath is going to
   // be.  A 900 m cloud is dark for a reason; a 200 m one is not, and must not pretend to be.
+  //  What this ramp is for now that the beam itself darkens the underside: the floor disc's OWN
+  //  raggedness and hem, which are geometry rather than light.  It is no longer allowed to darken
+  //  anything -- see the note on dSun -- and it is kept narrow for that reason.
   float thick = clamp(vDepth / 1000.0, 0.0, 1.0);
   float floorShade = 1.0 - smoothstep(0.0, mix(0.12, 0.5, thick), vAlt);
-  col *= 1.0 - floorShade * mix(0.30, 0.62, thick);
   // The underside is not one flat tone.  It is broken by the same lobes that broke the top, and it
   // picks up the blue of the sky beneath it, which is why a cloud base is blue-grey rather than
   // charcoal -- the first version of this floor was a uniform dark ellipse and read as a plate
@@ -1126,17 +1210,12 @@ void main() {
   float rag = clamp(0.5 + (n2(vBase) * 0.65 + n2(vBase * 2.7 + 11.0) * 0.35 - 0.5) * 2.4, 0.0, 1.0);
   col *= mix(1.0, 0.62 + 0.72 * rag, floorShade);
   col += vec3(0.035, 0.05, 0.075) * floorShade;
-  // And it is darkest under the heart of the cloud, where the light has the longest way back out.
-  // At the rim of a cumulus base the cloud is tens of metres thick rather than a thousand, and the
-  // underside lightens toward that edge -- which is what turns a grey ellipse into the bottom of a
-  // three-dimensional thing you are looking up at.
-  col += uSunTint * floorShade * vFloor * smoothstep(0.30, 1.0, vRad) * 0.11;
-  // The silver edge: surface turned away from the eye and towards the sun is cloud seen through its
-  // whole thickness from the side at once.  It is the brightest thing in a sky, and it is what tells
-  // you where the sun is when a cloud is in front of it.
-  col += uSunTint * pow(1.0 - abs(dot(N, V)), 3.0) * pow(max(dot(N, uSun), 0.0), 1.6) * 0.22;
-  // Forward scatter: look towards the sun through the thin top of a cloud and it glows.
-  col += vec3(0.62, 0.55, 0.42) * pow(max(dot(ray, uSun), 0.0), 7.0) * (1.0 - wrap) * 0.20;
+  //  Three terms used to live here -- a rim lightening of the base, a silver edge, and a forward
+  //  scatter glow -- and all three are gone, because all three are one sentence about the depth of
+  //  the beam: at the rim of a base the pile is tens of metres thick rather than a thousand, so the
+  //  base lightens towards its own edge on its own; the band of skin that curls round into the lit
+  //  part is bright because its dSun is short; and looking towards the sun the whole chord votes at
+  //  the entry attenuation.  Pasting them on was what a surface law left no choice about.
   // BACKLIT. Turn towards the sun and the hemisphere of a pile this pixel shows is the one the sun
   // is not on, so the body has to go DOWN as the air behind it goes up. This was found by holding
   // everything still and moving only the clock -- sky.time = 1650, sky.step(0), step(0, true) -- same
@@ -1182,7 +1261,17 @@ void main() {
   // is a boundary that wanders -- walled off here, pulled back there -- so the same rag displaces
   // the radius instead, by +-11 per cent of it, and the base keeps one edge: dark inside, sky
   // outside, ragged between.
-  float hem = floorShade * vFloor
+  //  One more factor, and it is the angle this rag is allowed to exist at.  A hem is a fact about a
+  //  boundary you look UP at; the disc it lives on is a plane, and a plane viewed edge-on has no
+  //  room to express anything radial.  Look at a base along the horizon and the whole visible sliver
+  //  of it sits between vRad 0.6 and 1.0 -- the rag's own width, in pixels, compressed to nothing --
+  //  so the dissolve that softens a boiled base into sky instead drew the sky as a bright band and
+  //  then the base as a hard dark line under it, a saucer's rim wider than the cloud it belonged to.
+  //  Measured on the card frame by deleting the floor from the pass entirely: the line went with it.
+  //  abs(), because the disc is read from underneath and the vertex normal is already turned to
+  //  face down: what matters is how much of the plane's own face the eye is given, and that is one
+  //  either side.
+  float hem = floorShade * vFloor * abs(dot(N, V))
             * smoothstep(0.58, 1.0, clamp(vRad + (rag - 0.5) * 0.22, 0.0, 1.8));
   // Airmass is a statement about colour; thinness is a statement about alpha.  Now that this pass
   // blends, they are kept apart on purpose: the haze between here and the pile fades the cloud
@@ -1227,9 +1316,7 @@ void main() {
   //
   //  The 1e-4 keeps the ellipsoid solve off an infinite axis: at that radius even the deepest ray
   //  crosses a tenth of a metre of medium, and the alpha test below throws the fragment away.
-  float solidity = clamp((vThin - BLIND_FLOOR) / BLIND_SPAN, 0.0, 1.0);
-  float chord = chordThrough(vUnit, vAxes, ray);
-  float tau = chord * solidity / BLIND_VIS;
+  float tau = chord * sigma;
   // Nothing is thrown away on the strength of the ray alone any more: a fragment whose chord carries
   // no cloud is a fragment with no alpha, which gives the pixel back to the world instead of cutting
   // a hole in whatever was drawn before it.
