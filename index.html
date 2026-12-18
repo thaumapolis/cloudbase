@@ -750,15 +750,18 @@ float vnoise(vec2 p) {
 // extremes are rare on purpose (rape 9 per cent of fields, the dark pair 16 per cent together) so
 // the eye still reads a parish before it reads a field.
 vec3 crop(float h) {
-  if (h < 0.09) return vec3(0.688, 0.636, 0.268);
-  if (h < 0.24) return vec3(0.335, 0.395, 0.200);
-  if (h < 0.37) return vec3(0.500, 0.520, 0.290);
-  if (h < 0.50) return vec3(0.615, 0.570, 0.350);
-  if (h < 0.60) return vec3(0.245, 0.350, 0.175);
-  if (h < 0.72) return vec3(0.530, 0.480, 0.360);
-  if (h < 0.84) return vec3(0.395, 0.450, 0.235);
-  if (h < 0.92) return vec3(0.540, 0.500, 0.375);
-  return vec3(0.185, 0.275, 0.150);
+  if (h < 0.07) return vec3(0.700, 0.620, 0.240);   // oilseed rape, still in flower
+  if (h < 0.16) return vec3(0.575, 0.430, 0.255);   // barley going yellow
+  if (h < 0.26) return vec3(0.330, 0.395, 0.195);   // pasture, grazed short
+  if (h < 0.34) return vec3(0.430, 0.300, 0.190);   // stubble burnt off, bare earth
+  if (h < 0.44) return vec3(0.505, 0.520, 0.285);   // lea, going to seed
+  if (h < 0.53) return vec3(0.620, 0.575, 0.360);   // wheat stubble, pale
+  if (h < 0.62) return vec3(0.245, 0.350, 0.175);   // aftermath regrassed
+  if (h < 0.70) return vec3(0.300, 0.380, 0.135);   // maize, still growing
+  if (h < 0.78) return vec3(0.530, 0.480, 0.360);   // potatoes, haulm dead
+  if (h < 0.86) return vec3(0.390, 0.445, 0.230);   // hay, cut and drying
+  if (h < 0.94) return vec3(0.540, 0.500, 0.375);   // set-aside, dry and pale
+  return vec3(0.115, 0.180, 0.125);                 // conifer plantation, blue-green and dark
 }
 // How wide a field is at this point, in metres, on each of the two axes.  Two decisions, because
 // the landscape made two.  A parish enclosed at one moment at one scale -- medieval 120 m or
@@ -856,7 +859,13 @@ void main() {
   // Every field in the parish is a bit the same colour, which is what a landscape of ten
   // thousand small decisions by ten thousand tenants actually looks like.  This was half; half was
   // also what flattened the whole valley to one tone, and the parish still holds with less.
-  col = mix(col, crop(hash(floor(R / 1900.0))), 0.34);
+  // The parish mix is what makes a valley read as ten thousand decisions rather than one shader,
+  // and at a flat 0.34 every field in sight was a little the same colour -- which, with a palette
+  // the same hue family throughout, flattened the whole landscape to one sage tone. Two thirds of
+  // parishes keep the half-and-half; the other third grow one thing, because a tenant who has put
+  // the whole of his land into oilseed rape is exactly what makes a landscape navigable from the
+  // air: a yellow hundred hectares next to a dark green one is a place you can say you are over.
+  col = mix(col, crop(hash(floor(R / 1900.0))), mix(0.34, 0.74, step(0.66, parish)));
   col = mix(col, vec3(0.255, 0.315, 0.200), step(0.78, parish) * 0.6);
   col = mix(col, vec3(0.500, 0.465, 0.355), step(parish, 0.10) * 0.5);
   // Soil, dryness and the wet corner at the bottom of each field, on a scale of eighty metres, and
@@ -1131,7 +1140,7 @@ void main() {
   // shader makes, which is the only reason the line where the drawn world runs out can be
   // perspective rather than a colour. See GLSL_AIR for the two seams this replaces.
   vec3 vd = normalize(vView);
-  float fg = 1.0 - exp(-pow(vDist / 13000.0, 1.15));
+  float fg = 1.0 - exp(-pow(vDist / 22000.0, 1.15));
   // The heightmap is a square, and past its edge hAt clamps to the last row of samples it has,
   // which is lit ground rather than air. The outer ring of the clipmap reaches 51.2 km and the data
   // stops at 28, so that boundary is a straight line with corners at a fixed distance from the *eye*
