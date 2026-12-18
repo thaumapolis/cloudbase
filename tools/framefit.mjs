@@ -22,7 +22,7 @@
  * angles the sailplane actually flies: a glide, level, and a climb.
  */
 import { perspective, lookAt, multiply } from '../src/mats.js';
-import { aimOffset, SPAN, eyeOffset, framing } from '../src/cam.js';
+import { aimPoint, SPAN, eyeOffset, framing } from '../src/cam.js';
 
 const DEG = Math.PI / 180;
 const NEAR = 12;
@@ -49,7 +49,7 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   const yaw = astern * Math.PI;
   const o = eyeOffset(f, bank, gamma, 0, yaw);
   const eye = [o.x, o.y, o.z];
-  const aim = aimOffset(f, gamma, 0, yaw);
+  const aim = aimPoint(f);
   const dx = aim[0] - eye[0];
   const dy = aim[1] - eye[1];
   const dz = aim[2] - eye[2];
@@ -76,9 +76,10 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   const r2 = [r1[0] * cb - up0[0] * sb, r1[1] * cb - up0[1] * sb, r1[2] * cb - up0[2] * sb];
   const u2 = [r2[1] * fwd[2] - r2[2] * fwd[1], r2[2] * fwd[0] - r2[0] * fwd[2],
     r2[0] * fwd[1] - r2[1] * fwd[0]];
-  const project = (lateral, vertical) => {
-    const w = [vertical * u2[0] + lateral * r2[0], vertical * u2[1] + lateral * r2[1],
-      vertical * u2[2] + lateral * r2[2]];
+  const project = (lateral, vertical, chord = 0) => {
+    const w = [vertical * u2[0] + lateral * r2[0] + chord * fwd[0],
+      vertical * u2[1] + lateral * r2[1] + chord * fwd[1],
+      vertical * u2[2] + lateral * r2[2] + chord * fwd[2]];
     const d = vp[3] * w[0] + vp[7] * w[1] + vp[11] * w[2] + vp[15];
     return {
       x: (vp[0] * w[0] + vp[4] * w[1] + vp[8] * w[2] + vp[12]) / d,
@@ -110,13 +111,28 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   // 0 at every bank and for both cameras, and `tests/framing.test.mjs` holds that band. No
   // magnitude above can make that check: a frame that rolls the world tips the horizon and the
   // wing together, which is how a 20 degree lean survived here for a whole project.
+  //
+  // They straddle the view direction, about 14 degrees either side of it, and that is load-bearing.
+  // The first version put one of them due north and the other due east of the eye, which reads as
+  // harmless until the aircraft is flown anywhere near north: a point 90 degrees off the line of sight
+  // has no depth, and the projection divides by it. Measured at bank zero on a -13 degree glide, that
+  // reported a horizon at -7.17 of a half-height -- not a place the frame has -- and the assertion it
+  // fed, the one that says leveling brings the sky back, failed for a whole session about a camera that
+  // was behaving.
   const far = (wx, wy, wz) => {
     const d = vp[3] * wx + vp[7] * wy + vp[11] * wz + vp[15];
     return { x: (vp[0] * wx + vp[4] * wy + vp[8] * wz + vp[12]) / d,
       y: (vp[1] * wx + vp[5] * wy + vp[9] * wz + vp[13]) / d };
   };
-  const ha = far(eye[0] + 24000, eye[1], eye[2]);
-  const hb = far(eye[0], eye[1], eye[2] + 24000);
+  const hd = [dx, 0, dz];
+  const hl = Math.hypot(hd[0], hd[2]) || 1;
+  hd[0] /= hl;
+  hd[2] /= hl;
+  const spread = 0.25;
+  const ha = far(eye[0] + 24000 * (hd[0] + spread * hd[2]), eye[1],
+    eye[2] + 24000 * (hd[2] - spread * hd[0]));
+  const hb = far(eye[0] + 24000 * (hd[0] - spread * hd[2]), eye[1],
+    eye[2] + 24000 * (hd[2] + spread * hd[0]));
   let lean = Math.atan2(hb.y - ha.y, (hb.x - ha.x) * aspect) * 180 / Math.PI;
   if (lean > 90) lean -= 180;
   if (lean <= -90) lean += 180;
@@ -142,8 +158,48 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   // the frame pivots on, so an eye that moves with the bank lifts the whole picture -- horizon, clouds,
   // fields -- by about a degree per half metre travelled. Fixed here, whatever the bank:
   // `tests/framing.test.mjs` holds the spread across a bank sweep to a hair.
+  // How much aircraft the frame actually gets, in the same units as `span` so the two divide.
+  //
+  // A sailplane is a plate 15 m across and 1.3 m front to back, so the frame's read is a question about
+  // areas, not about the angle between two axes: the sunlit deck has to project enough pixels across,
+  // and the fuselage has to project something other than a blob. Both were measured the hard way -- the
+  // deck at 60 per cent of the semi-span covers 0.92 m there and 0.056 m of thickness, and the hull runs
+  // from x = -3.5 to x = 3.32 -- and they are what a banked wing either arrives as or fails to.
+  const S = SPAN * 0.3;
+  const cHalf = 0.46;
+  const t = 0.056;
+  const deckA = project(S, t, -cHalf);
+  const deckB = project(S, t, cHalf);
+  const across = (a, b) => Math.hypot(b.x - a.x, (b.y - a.y) / aspect);
+  const ux = (right.x - left.x);
+  const uy = (right.y - left.y) / aspect;
+  const ul = Math.hypot(ux, uy) || 1;
+  // The deck's width measured square to the wing's own line in the picture, which is the only width a
+  // player sees: measured along any other direction it grows with the bank without telling you anything.
+  const band = Math.abs((deckB.x - deckA.x) * (uy / ul) - (deckB.y - deckA.y) / aspect * (ux / ul));
+  const body = across(project(0, 0.3, -3.5), project(0, 0.3, 3.32));
+  // As shares of the whole projected span, which is what a person compares them against: `span` above
+  // is a half-span, so the divide happens here once rather than at every reader.
+  const deckShare = band / (2 * span);
+  const bodyShare = body / (2 * span);
+  // `sideways` is the eye's offset along the ship's right, which is what the turn law spends: the ship's
+  // heading is zero here, so nothing else contributes to the eye's z.
+  // The bearing the eye lies in, compared with the bearing the law asked for -- the berth turned about
+  // the world's vertical by half the bank. A bearing rather than a ratio of metres, because a rotation
+  // moves the eye along an arc and a chord read against the unturned leg comes out short: measured, the
+  // first version of this reported 30.3 degrees for a turn of 35.8, which is `atan(sin psi)` and not a
+  // fact about the camera at all.
+  // Built the way the law builds it -- the berth's own bearing turned about the vertical toward the
+  // ship's right, then stood on its head because the eye lies the other way along it -- and compared as
+  // an angle between two directions, which is the only comparison a rotation cannot hide from.
+  const expect = [-Math.cos(bank / 2) * Math.cos(yaw),
+    -Math.cos(bank / 2) * Math.sin(yaw) + Math.sin(bank / 2)];
+  const seen = [o.x / f.back, o.z / f.back];
+  const yawErr = Math.atan2(expect[0] * seen[1] - expect[1] * seen[0],
+    expect[0] * seen[0] + expect[1] * seen[1]);
   return { rig: f, centre, left, right, span, graze, line, lean, horizonY: (ha.y + hb.y) / 2,
-    reach: Math.max(tip(left), tip(right)) };
+    reach: Math.max(tip(left), tip(right)), sideways: o.z, deckShare, bodyShare,
+    yawErr: yawErr * 180 / Math.PI };
 }
 
 /** The frame's up axis, squared with the line of sight: the same construction as `levelUp` in
@@ -177,23 +233,29 @@ const VIEWPORTS = [
 ];
 
 if (process.argv[1].endsWith('framefit.mjs')) {
-  console.log('viewport              aspect  back   side   ahead   centre x/y' + '    tips x        span  reach  graze  horizon   line');
-  // 28 degrees is where a rig that keeps the eye still puts the eye in the wing's own plane, and a
-  // glide of 5 degrees brings that fault down to about 20, so the table has to show both. The
-  // look-back rows are the same question with the eye over the other wing.
-  for (const [bank, gamma, astern] of [[0, 0, 0], [20, -5, 0], [28, 0, 0], [45, -5, 0],
-    [71.6, -5, 0], [20, 8, 0], [0, 0, 1], [28, 0, 1], [71.6, -5, 1]]) {
+  console.log('viewport              aspect  back   rise  sideways  centre x/y'
+    + '    tips x        span  reach  graze  horizon   line   deck%  body%  yaw err');
+  // The whole control range at both ends, on the flight paths the days are flown at rather than the
+  // trim table's, and both turn directions at 45 to show the turn law is symmetric -- the fixed berth
+  // it replaces read a left bank and a right bank as two different pictures. The look-back rows are
+  // the same question with the eye in front of the ship, which is where a lean written in the
+  // camera's own axes rather than the airframe's lands on the wrong side.
+  for (const [bank, gamma, astern] of [[0, 0, 0], [20, -5, 0], [45, -5, 0], [-45, -5, 0],
+    [71.6, -5, 0], [20, 8, 0], [0, 0, 1], [45, -5, 1], [71.6, -5, 1]]) {
     console.log(`--- bank ${bank} deg, flight path ${gamma} deg, ${astern ? 'looking back' : 'looking ahead'}`);
     for (const [label, aspect] of VIEWPORTS) {
       const r = frameFit(aspect, bank, astern, gamma);
       const n = (v) => v.toFixed(3).padStart(6);
       console.log(`${label.padEnd(20)} ${aspect.toFixed(2).padStart(5)} `
-        + `${r.rig.back.toFixed(1).padStart(5)} ${r.rig.side.toFixed(1).padStart(6)} `
-        + `${r.rig.ahead.toFixed(1).padStart(6)}  `
+        + `${r.rig.back.toFixed(1).padStart(5)} ${r.rig.rise.toFixed(1).padStart(6)} `
+        + `${r.sideways.toFixed(1).padStart(9)}  `
         + `${n(r.centre.x)}${n(r.centre.y)}  ${n(r.left.x)}${n(r.right.x)}  `
         + `span ${r.span.toFixed(3)} reach ${r.reach.toFixed(3)}`
         + ` graze ${r.graze.toFixed(1).padStart(5)} horizon ${r.horizonY.toFixed(4)}`
-        + ` line ${r.line.toFixed(1).padStart(5)}`);
+        + ` line ${r.line.toFixed(1).padStart(5)}`
+        + `  ${(100 * r.deckShare).toFixed(1).padStart(5)}%`
+        + `  ${(100 * r.bodyShare).toFixed(1).padStart(5)}%`
+        + `  ${r.yawErr.toFixed(2).padStart(6)}`);
     }
   }
 }

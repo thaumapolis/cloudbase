@@ -169,9 +169,25 @@ export function cruise(airSink, headwind, vario) {
 
 /** Bank a thermal at, in radians -- tight enough to hold a core, wide enough not to wallow. */
 export const CIRCLE_BANK = 0.85;
-/** The most bank the controls hold, radians: 71.6 degrees. `tests/framing.test.mjs` sweeps to it,
- *  because what the camera has to survive is the whole range the ship can be flown at. */
-export const MAX_BANK = 1.25;
+/**
+ * The most bank the controls hold, radians: 57.3 degrees, a load factor of 1.86.
+ *
+ * This was 1.25 rad -- 71.6 degrees, 3.2 g -- and one held arrow key reached it in 1.5 s and then ran
+ * away with the ship. Measured over 8 s from the day-1 release, both turn directions alike
+ * (`/tmp/agent/lodex/hand.mjs`, 2026-12-18): 3.43 g, 166 km/h, a flight path of -34 degrees. A
+ * point-mass aircraft with the stick centred holds 1 g rather than the 1/cos(bank) a level turn wants,
+ * so a steep bank is a spiral until the player adds back pressure -- honest, but the game was handing
+ * out 3.4 g for one keypress, and the operator's word for the result was that the camera "moves way
+ * further than it should".
+ *
+ * The bank also costs the picture more than it is worth above this. The frame meets the wing from
+ * behind and above, so the wing's line in the picture stands *past* the bank -- `tools/framefit.mjs`:
+ * 64 degrees drawn for 45 flown, 84 for 71.6 -- and at the old limit the sailplane arrived as a
+ * near-vertical blade against a horizon that stays exactly level. 1.0 rad keeps that blade under
+ * ~75 degrees and the load factor inside a steep turn a sailplane is actually flown at. The game's own
+ * thermal circle, which the rival pilot asks for, is `CIRCLE_BANK` -- 48.7 degrees.
+ */
+export const MAX_BANK = 1.0;
 
 /** Load factor at that bank, and the speed for minimum sink there. */
 export function circling() {
@@ -224,9 +240,6 @@ export class Glider {
     // standing on the runway at nine hundred metres.
     this.ground = ground;
     this.rollRate = 0;
-    /** rad/s, how fast the nose is swinging. The chase camera has to lead by exactly this much or
-     *  it trails a steady turn by a distance nobody can see. */
-    this.turnRate = 0;
     this.flying = true;
     /** @type {Landing|null} The way it arrived on the ground, or null while still flying. */
     this.landed = null;
@@ -313,7 +326,11 @@ export class Glider {
     // Roll: the aileron sets roll rate, which is why a slow wing turns sluggishly and a fast
     // one crisply, and why centring a thermal at 90 km/h takes more stick than at 130.
     const rollAuthority = clamp(GLIDER.rollRef / Math.max(this.v, 8), 0.55, 1.6);
-    this.rollRate = stick.aileron * 0.85 * rollAuthority;
+    // 0.55 rad/s at the reference speed: 31 deg/s, which is what a Standard Class sailplane rolls at,
+    // and 1.8 s from wings level to the limit. The 0.85 here before it rolled through 49 deg/s, so a
+    // half-second tap on an arrow key asked for 24 degrees of bank -- more than the turn the day is
+    // flown in -- and the frame arrived at the far side of the turn before the player had decided.
+    this.rollRate = stick.aileron * 0.55 * rollAuthority;
     this.bank = clamp(this.bank + this.rollRate * dt, -MAX_BANK, MAX_BANK);
     if (stick.aileron === 0) this.bank *= Math.exp(-1.6 * dt);
 
@@ -329,11 +346,9 @@ export class Glider {
     // sign here is the whole difference between a glider and a braking one, and it was upside
     // down once -- descending decelerated the ship twice as fast as level flight did.
     this.v = clamp(this.v + (-G * Math.sin(this.gamma) - dragPerMass) * dt, 8, GLIDER.vne * 1.05);
-    // A coordinated turn: the nose swings at `g tan(bank) / v`, and that same number is what a
-    // camera following the heading has to lead by. Named rather than inlined because `src/app.js`
-    // asks for it, and a second copy of the law over there would be a second law.
-    this.turnRate = (G * Math.tan(this.bank)) / Math.max(this.v, 6);
-    this.heading += this.turnRate * dt;
+    // A coordinated turn: the nose swings at `g tan(bank) / v`. The chase camera leads by that much,
+    // and measures it off this angle's own motion rather than reading it from here (`camStep`).
+    this.heading += ((G * Math.tan(this.bank)) / Math.max(this.v, 6)) * dt;
 
     this.alt += (this.v * Math.sin(this.gamma) + wAir) * dt;
     this.x += (this.v * Math.cos(this.gamma) * Math.cos(this.heading) + d.x) * dt;

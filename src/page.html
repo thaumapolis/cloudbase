@@ -338,6 +338,21 @@
   @media (max-width: 1080px) {
     #caption { bottom: calc(var(--hud-edge) + var(--hint-line) + var(--switch-rise)); }
   }
+  /* A pill docked to the left edge of a phone lying flat does not share a band with the switches,
+     which stand in the right-hand corner from x 640 of 844, so it does not have to climb over them.
+     Stacking it cost it the one clear strip the frame has -- see the 2026-12-18 report below -- and
+     dropping it back to the edge returns it there. This rule is here rather than in the landscape
+     block above for the reason that block's own comment gives: equal specificity, and the later rule
+     is the one that owns `bottom`.
+     What it is answering: the chase rig used to hang the ship a fifth of the frame to the right of
+     centre, which is what made a left-docked three-line sentence safe at any width, and the rig now
+     aims at the ship, so the ship is centred and the same sentence ran across the left wing
+     (4 of the 9 points `tools/capture.mjs` samples across the wing). The fix is the pill's vertical
+     position, not the camera's: on 390 px of height the sentence belongs under the aircraft, where
+     the switches already live, and not beside it. */
+  @media (orientation: landscape) and (max-height: 520px) {
+    #caption { bottom: 8px; }
+  }
 </style>
 </head>
 <body>

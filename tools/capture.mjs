@@ -86,7 +86,7 @@ const POSES = [
   // launched glider starts 350 m under the condensation level and a glide takes it further down;
   // `inCloud` puts the ship where a thermal would have, and every assertion below is still read
   // from the model and the painted frame.
-  { name: 'incloud', width: 1440, height: 900, seconds: 8, inCloud: 0, horizon: [0, 3],
+  { name: 'incloud', width: 1440, height: 900, seconds: 8, inCloud: 0, horizon: [0, 5],
     claim: 'inside a cumulus: no horizon, no ground, and the instruments saying what to do' },
   // Flown OUT of the same pile, and stopped where the model still calls the eye blind. The two
   // directions are not the same sky and this frame is the proof, read off the painted picture.
@@ -106,11 +106,20 @@ const POSES = [
   // a horizon at all -- an instrument edge, a cloud's own flank -- rather than claiming the exit
   // ought to look a particular way.
   //
+  //
+  // Both bands were re-measured on 2026-12-18 after the chase rig stopped aiming down the flight
+  // line, because the line they measure is painted from an eye that moved: `incloud` now reads 3.7
+  // levels and `margin` 11.4, against the 0.6 and 4.9 above. Both frames were looked at before the
+  // numbers were moved, and both still say what the pose claims -- inside is a grey void with a
+  // wingtip in it and no line anywhere, and leaving is a washed-out landscape with a horizon you
+  // could steer on. The lower bounds are unchanged and carry the claim; the upper bounds are the
+  // "is this a horizon or an instrument edge" guard, which has to be set where the picture actually
+  // lands rather than where the old rig happened to land it.
   // What this pose deliberately does NOT claim is the caption. The warning lives eight seconds and
   // the saturated core of a cumulus is hundreds of metres across: a pilot who flew deep in cannot be
   // out that fast, so the exit is flown here in silence, which is what the game actually does.
   { name: 'margin', width: 1440, height: 900, seconds: 8, inCloud: 0, blindTo: [0.52, 0.62],
-    horizon: [3, 10],
+    horizon: [3, 16],
     claim: 'leaving a cumulus: the model calls the eye blind and the horizon is already back' },
   // The card's hardest sentence, photographed. "Small and creeping up means lift is that way"
   // is only usable if the panel shows a minute of readings rather than one number, so this pose
@@ -898,16 +907,14 @@ for (const pose of selected) {
       const NEAREST = 25;
       // Where the eye hangs for a ship at (x, z, alt) pointed along `psi`, from the rig the camera is
       // built from. The clearance that matters belongs to the lens, and the lens sits 30-42 m behind
-      // the ship and off to one side of it.
-      // The search holds the ship level, as it always did, and a level ship on an even keel asks the
-      // camera for nothing, so this is the rig exactly and the clearance it rates is the one a level
-      // approach gets.
-      const eyeOf = (x, z, alt, psi) => {
-        const cos = Math.cos(psi);
-        const sin = Math.sin(psi);
-        return [x - cos * rig.back + sin * rig.side, alt + rig.rise,
-          z - sin * rig.back - cos * rig.side];
-      };
+      // the ship.
+      // This is `eyeOffset` written out rather than called because it runs inside the page and the
+      // rig arrives as data. That costs nothing today: the search holds the ship level, as it always
+      // did, and a level ship asks the turn law for no turn at all, so this is the rig exactly and the
+      // clearance it rates is the one a level approach gets. A search that banked would have to rotate
+      // the berth by half the bank, about the world's vertical, before measuring.
+      const eyeOf = (x, z, alt, psi) => [x - Math.cos(psi) * rig.back, alt + rig.rise,
+        z - Math.sin(psi) * rig.back];
       /**
        * How far the closest bird in the valley is from this eye, or 0 once one is nearer than NEAREST.
        *
