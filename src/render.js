@@ -401,7 +401,12 @@ float hedgeCoverage(vec2 q) {
   float edge = min(min(fract(q.x / g.x), 1.0 - fract(q.x / g.x)) * g.x,
                    min(fract(q.y / g.y), 1.0 - fract(q.y / g.y)) * g.y);
   float halfw = mix(1.6, 4.2, hash(floor(q / g) + 3.1));
-  return (1.0 - smoothstep(halfw * 0.6, halfw * 1.7 + fwidth(edge), edge))
+  // The outer stop used to be 1.7 times the half-width, so a four-metre hedge was already fading
+  // at two and still fading at fourteen: with the headland and the cast fringe on top of it, every
+  // boundary ate some thirty metres of a one-to-two-hundred-metre field, and a native-pixel crop
+  // of the middle distance on 2026-12-18 showed a quilt of soft ribbons with a bright square left
+  // in the middle. A hedge is a hedge: it stops a little past itself, by about a pixel.
+  return (1.0 - smoothstep(halfw * 0.6, halfw * 1.15 + fwidth(edge), edge))
        * step(0.17, hash(floor(q / g).yx + 7.3));
 }
 
@@ -462,7 +467,9 @@ void main() {
   // The headland: the strip at the edge the tractor turns on, cut to stubble and always a shade
   // paler and drier than the middle of the field. It is also what makes a boundary read as two
   // fields meeting rather than as one field with a line drawn on it.
-  col = mix(col, crop(hash(cell + 9.4)), (1.0 - smoothstep(3.0, 13.0, edge)) * 0.42);
+  // Twelve metres of it was a tractor turning on a five-metre verge, and the rest was the hedge's
+  // own soft edge doing the same job twice more.
+  col = mix(col, crop(hash(cell + 9.4)), (1.0 - smoothstep(2.0, 7.0, edge)) * 0.34);
 
   // Hedgerows.  A third of them have been pulled down to make one big field, and the rest are
   // between three and nine metres wide -- an enclosure history rather than a tiling, so no two
@@ -510,7 +517,35 @@ void main() {
   // and gone before they can beat against the pixel grid.
   float rdirA = hash(cell + 1.7) * 3.14159;
   vec2 rdir = vec2(cos(rdirA), sin(rdirA));
-  col *= 1.0 - 0.11 * (1.0 - smoothstep(0.6, 3.0, px))
+  // What a pixel of ground actually holds of a sine it cannot resolve is not nothing: the box
+  // integral over one period is sinc(p / period), still 0.64 at half a period, which is the last
+  // spacing before the rows start beating against the grid. So the amplitude is what falls off,
+  // from the sampling rather than from a distance chosen by eye, and the fade out is finished
+  // before the beat can appear. The rows were gone at three metres of ground per pixel, and the
+  // faint corduroy that survived near the aircraft was the only part of the ground a player could
+  // read as cultivated.
+  float rowPeriod = 12.41;                       // metres between cultivations: 2*pi / 0.5061
+  // Measured along the rows, not across the ground. px is the worst of the two world axes and a
+  // row is a line: twelve metres of ridge seen along its own length is one pixel of ridge and
+  // forty of the ground beside it, and the first version of this, keyed on px, wove a cross-hatch
+  // across the middle distance at exactly the headings where the driver had started along the view.
+  float rowPx = abs(fwidth(dot(R, rdir)));
+  float rowPhase = 3.14159 * rowPx / rowPeriod;  // half a pixel, in periods of the rows
+  float rowAmp = rowPhase < 1.0e-4 ? 1.0 : sin(rowPhase) / rowPhase;
+  // Grass is not in rows. A quarter of these fields are lea or permanent pasture and nothing has
+  // been drawn through them since the horse; a pattern every field has in common is a texture, and
+  // the pattern only reads as agriculture while some of the parish refuses it.
+  float tilled = step(0.25, hash(cell + 6.1));
+  // Ridge and furrow throw their shadow across themselves, so what reaches the eye is the angle
+  // between the driver's start line and the light: a field worked across the sun is striped, one
+  // worked into it is flat, and the two hold the same crop. This is also what stops the parish
+  // wearing one texture, because every field picks its own direction and only some of them pick
+  // the sun's. The sun azimuth is turned into the same rotated frame the boundaries live in, and
+  // the slow warp over a single field -- a few degrees -- is not worth a second derivative.
+  vec2 sunAz = normalize(vec2(uSun.x * ca + uSun.z * sa, -uSun.x * sa + uSun.z * ca) + 1.0e-4);
+  float rowShade = abs(dot(rdir, sunAz));
+  col *= 1.0 - 0.16 * rowAmp * tilled * rowShade
+             * (1.0 - smoothstep(rowPeriod * 0.22, rowPeriod * 0.40, rowPx))
              * (0.5 + 0.5 * sin(dot(R, rdir) * 0.5061));
 
   // Past a few hundred metres of ground per pixel a field is smaller than a pixel.  What reaches
