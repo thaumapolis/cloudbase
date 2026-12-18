@@ -39,9 +39,9 @@ export const MARK_RADIUS = 2000;
  * The courses themselves are what the setter produces on those sites -- 8.2 out and 8.2 back, then
  * 10.5 + 9.5 + 8.2, then 10.5 + 12.4 + 11.6 + 8.2 km -- and all three have been flown by the pilot in
  * `tools/pilot.mjs`, on the panel alone and over the whole afternoon, with no knowledge of where the
- * lift is.  Day 1 closes in 16.6 min with 334 m over the field; day 2 closes in 28.1 min with 332 m,
- * which is the pace and no mistakes; day 3 does not close -- it takes all three turns, flies 38.5 km
- * of its 42.6, and is put down softly 4.1 km short of home at 24.3 min, which is why the score is the
+ * lift is.  Day 1 closes in 16.8 min with 335 m over the field; day 2 closes in 29.7 min with 277 m,
+ * which is the pace and no mistakes; day 3 does not close -- it takes all three turns, flies 38.2 km
+ * of its 42.6, and is put down softly 4.4 km short of home at 24.3 min, which is why the score is the
  * distance completed rather than a tick in a box.
  *
  * Those reaches are set against a cliff rather than against a taste, and the cliff is sharp.  Day 1
