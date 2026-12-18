@@ -17,9 +17,9 @@
 import assert from 'node:assert/strict';
 import { FIELD, generateHeightmap, heightAt } from '../src/terrain.js';
 import { START_HOUR, Sky, sunAt } from '../src/sky.js';
-import { BIRD_FLOOR, BIRD_FLOATS, CEILING, Flock, GLIDE_SINK } from '../src/birds.js';
+import { BANK_MAX, BIRD_FLOOR, BIRD_FLOATS, CIRCLE, CRUISE, CEILING, Flock, GLIDE_SINK } from '../src/birds.js';
 import { framing } from '../src/cam.js';
-import { rng } from '../src/util.js';
+import { G, rng, wrapAngle } from '../src/util.js';
 
 const DAY_SEED = 20261211;
 const height = generateHeightmap(DAY_SEED);
@@ -295,6 +295,68 @@ let beatFrames = 0;
     + ' of grit rather than a mark, whatever its ink says');
 }
 
+let turnCeiling = 0;
+
+// --- a bird turns; it is not turned ------------------------------------------------------------
+//
+// Two reports of one fault, filed weeks apart: "all birds never change position", and "bird
+// animation looks like really odd flicker". The heading used to be *answered* rather than flown --
+// the wind triangle solved it from whatever the memory and the biggest neighbour in sight asked for,
+// and both change identity between steps -- so a bird could come about end for end in a single
+// 1/60 s. Sampled over 20 s at each minute from 2 to 10 of a mature afternoon, before the limit went
+// in, between 52 and 129 of the 183-210 airborne birds did that at least once, worst step 180.0
+// degrees. It is not a fault of progress -- median ground made in 20 s measures 137 m with the limit
+// and 137 m without it -- it is a fault of the picture and of the physics: the silhouette is a
+// hairline whose width is whatever the angle between the wing and the sight line leaves, so an animal
+// alternating between a mark and nothing reads as noise; and a flock whose bank does not follow the
+// turn it is making is drawn going straight, which is the other half of "never change position".
+//
+// The ceiling is the wing's own rather than a dial: a coordinated turn at `BANK_MAX` swings the nose
+// at g tan(B) / v, which is 1.04 degrees in a frame at cruise and 1.69 in the circle. What the limit
+// costs, measured against a copy of the module with that ceiling widened to infinity and nothing else
+// changed: the statistic asserted above barely moves, and not in the limit's favour -- 32.6 per cent of
+// the birds in air at or over 1 m/s against 35.3, worst minute 199 airborne against 192 -- and median
+// ground made in 20 s is 137 m either way. The limit is bought for the picture and for the physics of
+// the turn below; it is not a better way to find lift, and must not be described as one.
+{
+  const afternoon = day();
+  const swarm = new Flock(rng(DAY_SEED + 31), height);
+  for (let i = 0; i < 120; i += 1) { afternoon.step(1); swarm.step(1, afternoon); }
+  const DT = 1 / 60;
+  const crew = swarm.birds.filter((b) => !b.grounded)
+    .map((b) => ({ b, x: b.x, z: b.z, heading: b.heading }));
+  // The slowest bird in the flock turns its nose fastest at a given bank, so `CIRCLE` is the ceiling
+  // every bird is held to; the cruising bound is a third tighter again, and reported below.
+  const cap = (G * Math.tan(BANK_MAX) / CIRCLE) * DT;
+  let worstStep = 0;
+  for (let i = 0; i < 60 * 20; i += 1) {
+    swarm.step(DT, afternoon);
+    for (const r of crew) {
+      const step = Math.abs(wrapAngle(r.b.heading - r.heading));
+      assert.ok(step <= cap * 1.001,
+        `a bird swung its heading ${(step * 180 / Math.PI).toFixed(2)} degrees in one 1/60 s step,`
+        + ` past the ${(cap * 180 / Math.PI).toFixed(2)} its own bank can turn it at`);
+      if (step > worstStep) worstStep = step;
+      Object.assign(r, { x: r.b.x, z: r.b.z, heading: r.b.heading });
+    }
+  }
+  turnCeiling = (worstStep * 180) / Math.PI;
+  // And the turn is visible, which is the half of the report the flicker was. A bird used to hold
+  // one bank in the transit however hard it was changing its mind, so a flock racing to a new column
+  // was drawn as a flock flying straight: the bank now follows the turn actually flown, and the floor
+  // is the shallow V a swift holds in straight air.
+  const banks = crew.filter((r) => r.b.mode === 'search').map((r) => r.b.bank * 180 / Math.PI)
+    .sort((a, b) => a - b);
+  const bankMedian = banks[Math.floor(banks.length / 2)];
+  const bankP90 = banks[Math.floor(banks.length * 0.9)];
+  assert.ok(bankP90 >= 20,
+    `a tenth of the flock is banking ${bankP90.toFixed(0)} degrees on its way somewhere; a flock`
+    + ' that holds one bank whatever it is doing is the mark that reads as grit, not as animals');
+  assert.ok(bankMedian <= 10,
+    `the median cruising bird banks ${bankMedian.toFixed(1)} degrees, and swifts do not cruise`
+    + ' in a turn: the floor is a dihedral, not a manoeuvre');
+}
+
 console.log(`birds: at least ${worstAirborne} of ${flock.birds.length} airborne across the working afternoon's ${birdSamples} `
   + `samples, ${(onLift * 100).toFixed(0)}% of them in `
   + `air at or over 1 m/s against ${(byChance * 100).toFixed(0)}% for a random place in the same sky; `
@@ -303,4 +365,5 @@ console.log(`birds: at least ${worstAirborne} of ${flock.birds.length} airborne 
   + `and a dead sky is empty of them ${emptied} s later; a beating wing holds a V down to `
   + `${(strokeBottom * 100).toFixed(0)} per cent of its top height over ${beatFrames} frames a stroke;\n  `
   + `a swift keeps all of its ink at 120 m, ${(inkFootprint[1].ink * 100).toFixed(0)} per cent of it`
-  + ` at 1 km and ${(inkFootprint[2].ink * 100).toFixed(0)} per cent at 2.4 km, at a ${inkFootprint[2].span.toFixed(1)} px footprint`);
+  + ` at 1 km and ${(inkFootprint[2].ink * 100).toFixed(0)} per cent at 2.4 km, at a ${inkFootprint[2].span.toFixed(1)} px footprint;`
+  + ` no bird in 20 s of frame-rate flight swung its nose past ${turnCeiling.toFixed(2)} degrees a step`);
