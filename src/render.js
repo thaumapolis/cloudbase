@@ -775,12 +775,18 @@ void main() {
   // sides are straight where a person looks at them and the corner is a turn rather than a curve.
   vec2 ea = abs(qr / vec2(690.0, 250.0));
   float oval = pow(pow(ea.x, 4.0) + pow(ea.y, 4.0) + 1.0e-6, 0.25);
-  // Dry mixed-seed grass: pale, and with the blue taken out of it, mottled only by where the mower
-  // went round -- at eighty metres, not two hundred and fifty, because at the longer scale the patch
-  // carried a weather gradient inside it and that is half of what made it read as fog. And the green
-  // has to be *in* it: R equal to G is grey, and a neutral patch laid over green ground is the one
-  // colour relationship a reader already has a word for.
-  vec3 sward = vec3(0.470, 0.512, 0.330)
+  // Grazed permanent pasture, which is what an airfield's sward is: darker and greener than every
+  // crop around it, because it is cut several times a year and never harvested.
+  //
+  // The old tone was the opposite -- (0.470, 0.512, 0.330), a pale dry khaki -- and the reason that
+  // is worth keeping is that the pale field did not look like a field, it looked like a HOLE in the
+  // ground. Aerial perspective is the only cue a flat frame has for distance, and it says: farther
+  // away is lighter, duller and bluer. A patch lighter and grayer than the land around it therefore
+  // *reads* as farther away, whatever its outline is -- which is the sixth build's worth of shape work
+  // doing nothing, and measurable: the near ground sits at 79 of 255 and the old sward sat above it.
+  // Six builds of colour and geometry had gone into this patch and the one property nobody had
+  // measured was whether it was brighter than the ground it lay on.
+  vec3 sward = vec3(0.340, 0.445, 0.225)
     * mix(1.0, 0.93 + 0.14 * vnoise(P * 0.012 + 3.3), keep(83.0, px));
   // The mower's passes, which is the one structure a mown strip has and a crop does not: eleven
   // metres, a working implement's width, and the scale at which an airfield stops being a colour and
@@ -813,7 +819,7 @@ void main() {
   // the pixel's own ground width fades to its mean coverage, which is what a distant pixel of a
   // runway actually is.
   float runY = 1.0 - smoothstep(24.0 - fwidth(qr.y), 24.0 + fwidth(qr.y), abs(qr.y));
-  col = mix(col, sward * 1.13 + vec3(0.014, 0.012, 0.005), runY * infield);
+  col = mix(col, sward * 1.24 + vec3(0.020, 0.018, 0.006), runY * infield);
   // The hedge: the boundary the rest of the map already draws, ten metres thick and about as dark,
   // letting go once a pixel holds more of the ground than it is. It used to be a band a fifth of the
   // field wide at 0.70 in a colour twice as black as any hedge a farmer could plant -- thickest on
@@ -824,10 +830,14 @@ void main() {
   // twenty to forty metres -- three pixels of them at the altitude the day is flown at, and gone on
   // the same keep gate as every other boundary feature, so at range the hedge closes up into the
   // continuous tone it must average to rather than sparkling.
-  float gappy = mix(1.0, 0.45 + 0.55 * step(0.34, vnoise(q * 0.036 + 1.7)), keep(29.0, px));
+  float gappy = mix(1.0, 0.28 + 0.72 * step(0.44, vnoise(q * 0.036 + 1.7)), keep(29.0, px));
+  // 0.34, not 0.62: at two and a half metres of ground to the pixel -- the altitude the day is
+  // flown at, and the approach -- a hedge at 0.62 came out darker than any shadow in the frame, and
+  // a dark continuous ring round a pale patch is a drawn outline however plausible its colour. A
+  // hedge's job here is to be the one edge a field has, and it does that at a third.
   col = mix(col, vec3(0.135, 0.205, 0.125),
     (1.0 - smoothstep(hedgeW, hedgeW * 2.2, abs(oval - 1.0)))
-      * 0.62 * gappy * (1.0 - smoothstep(9.0, 18.0, px)));
+      * 0.34 * gappy * (1.0 - smoothstep(9.0, 18.0, px)));
 
   // The turnpoint of the leg, painted on the ground: a cream ring 460 m across and a dot in its
   // middle. The beacon above it is what you can see from ten kilometres; this is what tells you
