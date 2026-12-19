@@ -784,6 +784,24 @@ void main() {
   //  IS a different colour from the standing crops round it, and the translucency was the artefact.
   vec3 sward = vec3(0.470, 0.512, 0.330)
     * mix(1.0, 0.93 + 0.14 * vnoise(P * 0.012 + 3.3), keep(83.0, px));
+  // The mower's passes, which is the one structure a mown strip has and a crop does not. A club
+  // drives the machine up and down the running direction, so the ground carries stripes across the
+  // strip at the width of the cut: eleven metres, which is a working implement and is also, at
+  // 900 m, about four pixels -- the scale at which an airfield stops being a colour and starts
+  // being a place that somebody keeps. Without them the oval was a swatch of one flat tone inside
+  // a hedge, and a swatch is a sticker; with them the light runs along the turf and the eye reads
+  // worked ground.
+  //
+  // mowAmp is the box integral of one pass over the pixel -- the mean of a sinusoid of period 11 m
+  // across a ground width px is sinc(pi px / 11) times its value at the centre, which is exactly
+  // this ratio -- so where a pixel is wider than a pass the stripes average away to the mean
+  // instead of beating against the lattice into a moire that slides over the field as the aircraft
+  // moves. It is the same guard the crop rows above pay for, taken from the derivative rather than
+  // from a distance chosen by eye.
+  float mowPx = abs(fwidth(qr.y));
+  float mowPhase = 3.14159 * mowPx / 11.0;
+  float mowAmp = mowPhase < 1.0e-4 ? 1.0 : sin(mowPhase) / mowPhase;
+  sward *= 1.0 - 0.055 * mowAmp * (0.5 + 0.5 * sin(qr.y * 0.5712));
   col = mix(col, sward, 1.0 - smoothstep(0.96, 1.02, oval));
   // The boundary, which is the whole of the difference between an airfield and the weather.
   //
