@@ -226,19 +226,27 @@ void main() {
   // gradient histogram in .tmp/orient.mjs). So whatever leaned carried its own orientation, and only
   // the veil has one -- the wind's.
   //
-  // The cause is scale, not the projection. Overhead the layer is 7.1 km away, so a feature 2.6 km
-  // across covers a third of the sky, and the bilinear seam of a noise cell that big is a straight
-  // line from horizon to horizon: the sky showed the lattice, not the weather. The previous attempt
-  // at this reduced the mask from 36 km cells to 3.5 km, which is still two cells across the
-  // overhead footprint -- the scale at which a seam is longest, not the scale at which it stops
-  // mattering. Feature sizes are therefore named in metres now, and they are small: the sky is
-  // meant to hold dozens of streaks overhead. Where the projection squeezes the layer -- toward the
-  // horizon, precisely where the blades were longest -- the existing resolution guard lets the
-  // detail go to nothing, which is what unresolved cirrus is: haze, and haze is already in airMass.
+  // Two causes, and the second hid behind the first. Scale is the visible one: overhead the layer
+  // is 7.1 km away, so a feature 2.6 km across covers a third of the sky, and the bilinear seam of a
+  // noise cell that big is a straight line from horizon to horizon -- the sky showed the lattice,
+  // not the weather. The previous attempt reduced the mask from 36 km cells to 3.5 km, still two
+  // cells across the overhead footprint, the scale at which a seam is longest rather than the scale
+  // at which it stops mattering. Feature sizes are therefore named in metres now, and they are
+  // small: the sky is meant to hold dozens of streaks overhead. Six hundred metres rather than the
+  // three hundred that first killed the seams, because an honest drop leaves most of the visible sky
+  // on the far part of the layer, where three hundred metres falls under a pixel and the guard below
+  // erases it, and a veil the player cannot see cannot be read for wind either.
+  //
+  // Small cells were necessary and not enough, because the cap that used to sit here held the layer
+  // at 20 km, and a lattice never allowed to recede is never allowed to fade: the guard stayed near
+  // 0.03 and bit nowhere, so the streaks were painted at full contrast all the way to the horizon.
+  // Worse than loud, that -- at a capped radius the sampled place turns about the eye with the nose,
+  // so the pattern rotated whole instead of sliding away toward the horizon. Rendering the mask bare
+  // at four headings 60 degrees apart showed exactly one coherent set of blades per heading, each
+  // swung round with the aircraft: the third report of the three, and the first time it was seen.
   const float VEIL_H = 8000.0;         // m -- the ice layer rides well above the cumulus tops
-  const float FALL_CAP = 20000.0;      // m -- how far away the layer is allowed to get
-  const float STREAK_ACROSS = 300.0;   // m -- one ice-crystal streak, measured across the wind
-  const float STREAK_ALONG = 700.0;    // m -- the same streak dragged out along it
+  const float STREAK_ACROSS = 600.0;   // m -- one ice-crystal streak, measured across the wind
+  const float STREAK_ALONG = 1400.0;   // m -- the same streak dragged out along it
   const float PATCH_ACROSS = 800.0;   // m -- a patch of veil: a few streaks, and then clear air
   const float PATCH_ALONG = 3000.0;    // m
   vec2 wd = normalize(uWind.xy + vec2(1e-5));
@@ -250,20 +258,16 @@ void main() {
     // with it like a rainbow: nothing in it ever slides past the nose, and a cirrus pinned to you
     // that way reads as paint on a window. The eye is what makes 8 km of air stand still.
     //
-    // The drop is then capped, smoothly -- tanh rather than min, so there is no corner for the
-    // pattern to pile up against. Uncapped the layer recedes without limit toward the horizon, and
-    // the resolution guard below decides where the veil may be; the boundary of a threshold is a
-    // contour of the threshold and not a cloud, and that is what the operator saw twice -- "a fan of
-    // straight blades that swings round with the aircraft", reported as "horizontal-ish lines that
-    // are supposed to be a sky effect, but they turn with the airplane" and again three weeks later
-    // as "when the plane tilts, the sky tilts with it". Measured off the guard painted as grey, the
-    // projected lattice reached the guard's ceiling of 0.25 noise units per pixel 250 px above the
-    // horizon line, which is 6.6 degrees of elevation: the rig sees through about 24 degrees, so
-    // this sky has no overhead in it and every cloud in the picture is on the far part of the
-    // layer. Capped at 20 km the guard sits near 0.03 and never bites, so the veil is drawn because
-    // there is weather there rather than because a threshold happened to pass -- and the parallax
-    // the cap gives up is parallax at 20 km, where 100 m of flight moves a feature by 0.3 degrees.
-    float fall = FALL_CAP * tanh(((VEIL_H - uEye.y) / max(d.y, 0.02)) / FALL_CAP);
+    // The drop is the plain one, and the layer recedes without limit toward the horizon, where the
+    // resolution guard below lets the detail go to haze. It used to be capped smoothly at 20 km --
+    // tanh rather than min, so that a threshold's boundary, which is a contour of the threshold and
+    // not a cloud, could not become a feature. The measurement behind that was taken when the cells
+    // were 3.5 km across: it found the uncapped lattice reaching the guard's ceiling of 0.25 noise
+    // units per pixel 250 px above the horizon line, 6.6 degrees of elevation, in a rig that sees
+    // through about 24 degrees, so an honest drop would leave no veil anywhere in the picture. At
+    // 300 m cells it does not: measured off the mask painted as grey, the honest drop keeps the
+    // veil across the top of the sky and lets go of the lower third, which is where the blades were.
+    float fall = (VEIL_H - uEye.y) / max(d.y, 0.02);
     // Drift the place rather than the coordinates, so every read below shares one drift in metres.
     // It used to be divided by a cell size, twice, which is how the unit above came to hide here.
     vec2 m = uEye.xz + d.xz * fall - wd * (uTime * uWind.z);
@@ -280,8 +284,11 @@ void main() {
   // How big the lattice is on the screen: length(fwidth(q)) is noise units per pixel. Wherever a
   // cell falls under a few pixels its detail beats against the pixel grid instead of averaging into
   // the blue, and each octave still lets go at its own scale -- under eight pixels it starts to go
-  // and by four it is gone. The sum is renormalised so the layer keeps its colour as it loses its
-  // detail, and it is this guard, not a hand-drawn cutoff, that decides how low the veil may go.
+  // and by four it is gone. The sum renormalises the read so the layer keeps its colour while it
+  // loses its detail, and is then multiplied back in, because a renormalised ratio has no amplitude
+  // left to fade on its own: without that product the veil holds full contrast to the last octave
+  // and snaps off along a contour, which is the mistake the retired cap was invented to avoid. It is
+  // this guard, not a hand-drawn cutoff, that decides how low the veil may go.
   float cells = length(fwidth(q));
   float w0 = 0.82 * (1.0 - smoothstep(0.12, 0.25, cells));
   float w1 = 0.15 * (1.0 - smoothstep(0.12, 0.25, cells * 2.7));
@@ -289,10 +296,10 @@ void main() {
   float sum = w0 + w1 + w2;
   // The wide threshold band is deliberate: a cirrus edge has no edge, and a narrow one made every
   // patch a hard scrape across the blue.
-  float veil = sum < 1e-4 ? 0.0
-    : smoothstep(0.40, 0.95, (vnoise(q) * w0 + vnoise(q * 2.7 + 5.3) * w1 + vnoise(q * 6.1) * w2) / sum)
-      * smoothstep(0.02, 0.16, d.y)
-      * (0.30 + 0.70 * smoothstep(2.0, 7.0, uWind.z));
+  float veil = sum * smoothstep(0.40, 0.95,
+    (vnoise(q) * w0 + vnoise(q * 2.7 + 5.3) * w1 + vnoise(q * 6.1) * w2) / max(sum, 1e-4))
+    * smoothstep(0.02, 0.16, d.y)
+    * (0.30 + 0.70 * smoothstep(2.0, 7.0, uWind.z));
   // How much of the layer is there at all. A veil drawn wherever the wind blows is a fan with every
   // spoke intact, and an evenly spoked fan is a drawing rather than a sky: ice comes and goes in
   // patches, and the gaps are what make the streaks read as weather rather than as texture.
@@ -310,7 +317,14 @@ void main() {
   // gradient in faster than it adds structure -- so SD under-prices it, and the number of grey
   // levels it lifts the blue is the honest one. Left on the record because a plausible measurement
   // that points the wrong way is what kept the old weight where it was.
-  col = mix(col, col * 1.16 + vec3(0.08, 0.09, 0.11), veil * 0.26);
+  //
+  // Nor does either statistic see the blades: measured over three sky patches of the same cruise,
+  // the capped lattice and the honest one agree to within 0.9 grey levels of mean and 0.2 of SD,
+  // because a veil trades coverage against strength and the two products land in the same place. The
+  // weight went from 0.26 to 0.40 with the honest drop, to keep a wind legible in a sky where the
+  // guard is now allowed to let go of the lower third. The frames and not the statistics are what
+  // show any of this: the four skies this was chosen between were each looked at, at native size.
+  col = mix(col, col * 1.16 + vec3(0.08, 0.09, 0.11), veil * 0.40);
   float s = max(dot(d, uSun), 0.0);
   // The disc and its inner glare -- the sky's alone, because nothing on the ground is ever
   // along the same ray as the sun. Everything about the airmass itself is in airMass now.
