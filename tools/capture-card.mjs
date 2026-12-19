@@ -16,9 +16,11 @@
  *   CARD_STICK=0.3,0 CARD_SECONDS=160 node tools/capture-card.mjs
  *
  * The default is 140 s into the day rather than the first seconds of the launch. At 24 s the ship
- * is still over the airfield, and the mown oval -- which is doing its job, and has had four builds
- * spent on it -- fills the lower third of a 2:1 card, where a reader who has never seen the game
- * reads it as a film lying on the land. Two minutes twenty in, the frame is the game: three cumuli
+ * is still over the airfield, which fills the lower third of a 2:1 card. The airfield is a mown
+ * polygon with a runway in it now (2026-12-19, after five builds spent on its colour and a sixth on
+ * the ellipse that turned out to be the defect), so it no longer reads as a film lying on the land --
+ * but at that height and speed there is nothing else in the frame yet. Two minutes twenty in, the
+ * frame is the game: three cumuli
  * with their dark bases, the land out to the haze line, the ship between the clouds, and a little
  * ice crystal high away in the top right. Chosen by looking at 45, 70, 100 and 140 s side by side
  * at the 1162 px the front page renders a card at.

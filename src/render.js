@@ -734,120 +734,84 @@ void main() {
   float glint = pow(max(dot(normalize(vec3(vw.x, -vw.y, vw.z)), uSun), 0.0), 120.0);
   col = mix(col, wr + vec3(1.0, 0.93, 0.76) * glint * 0.9, water);
 
-  // The airfield: a mown oval, the strip, and an aiming circle, so the one place that matters can
-  // be found from ten kilometres without an instrument.
+  // The airfield: a mown polygon with the runway cut in it, so the one place that matters can be
+  // found from ten kilometres without an instrument.
   //
-  // Two versions of this have now been looked at and both were wrong in opposite ways. The first
-  // mixed a fixed saturated green over the whole oval at full strength, and at 900 m the airfield
-  // was a flat highlighter disc with a dark stripe through it -- greener than the pasture, which is
-  // the one thing a mown field never is. The second brightened what was already underneath, and
-  // the oval disappeared into the crops it was sitting in.
+  // Five builds have been spent on this patch's COLOUR and the artefact survived every one of them,
+  // because the colour was not it. What was left is the geometry. length(vec2(a, b) / 380) is a
+  // perfect analytic ellipse, and a perfect analytic ellipse with a dark band round it and a white
+  // ring inside it is the shape of a user interface and not of a farm: at 6 km out it read as a
+  // flying disc, overhead as a lens laid on the land, and on the approach -- native pixels, 215 m
+  // agl -- as a bubble the fields showed through. A mown field has straight sides, corners where the
+  // mower turns, and no border beyond the hedge somebody planted thirty years ago.
   //
-  // What a mown field actually has that a crop does not is the absence of structure. One machine
-  // keeps the whole thing at the same height, so there are no hedgerows across it, no crop rows in
-  // it, no second crop toning half of it, and no headland pale along one edge; and cut short enough
-  // to dry, it sits pale and grey-green against fields that are still growing. So the oval is a
-  // smooth, boundary-free, slightly dry patch -- and the crop texture inside it has to go, because
-  // that texture is exactly what the eye is reading as "field".
+  // So the boundary is a rounded rectangle drawn in metres, the aiming circle is gone -- a white
+  // line 380 m across is no marking anything paints, and it was the brightest thing inside the hedge
+  // -- and the runway is drawn as the strip it actually is, a kilometre of turf 48 m wide with a hard
+  // edge and a paler, drier tone than the sward beside it. That straight line is the one thing a real
+  // airfield carries that no pasture does, and it is what makes the place read as made rather than
+  // as laid on.
   vec2 q = P - uField;
   float cfa = cos(-uFieldDir), sfa = sin(-uFieldDir);
   vec2 qr = vec2(q.x * cfa - q.y * sfa, q.x * sfa + q.y * cfa);
-  float oval = length(vec2(qr.x * 0.55, qr.y * 1.5) / 380.0);
+  // 1.38 km by 0.5 km with the corners rounded, which is the size of the grass a club could keep.
+  // The exponent is what does the work: 2.0 is the ellipse that was the defect, and by 4.0 the
+  // sides are straight where a person looks at them and the corner is a turn rather than a curve.
+  vec2 ea = abs(qr / vec2(690.0, 250.0));
+  float oval = pow(pow(ea.x, 4.0) + pow(ea.y, 4.0) + 1.0e-6, 0.25);
   // Dry mixed-seed grass: pale, and with the blue taken out of it, mottled only by where the mower
-  // went round. It is below the palest crop in the map, so it reads as flat rather than as a glare.
-  //
-  // The mottle is at eighty metres now, not two hundred and fifty, because at the longer scale the
-  // patch carried a weather gradient inside it, and that is half of what made it read as fog.
-  //
-  // And the green has to be *in* it. The value here was (0.440, 0.435, 0.328) -- R equal to G, which
-  // is grey -- and a neutral patch laid over green ground is the one colour relationship a reader
-  // already has a word for: a film, a stain, a bubble. Four builds at one frozen instant said so,
-  // because neither of the two suspects that looked likely was guilty. Taking the dark boundary away
-  // left the bubble exactly as it was, so it was not the rim; and the disc was not dark either, since
-  // at 900 m it measured *lighter* than the fields around it, 0.452 against 0.379. Moving R below G
-  // by eight hundredths -- the relation the pasture has, a shade drier and paler -- turns it into a
-  // field with a hedge round it, and the fill can then stay at full strength, which is the whole of
-  // what makes it read as mown rather than as somebody's other crop.
-  //  Full strength, and that is the whole of this change.
-  //
-  //  It used to be mixed at 0.85, which leaves a sixth of the hedgerows, the lanes and the
-  //  cultivation rows showing THROUGH the airfield -- so the patch carried both its own smooth tone
-  //  and somebody else's boundaries, and from three hundred metres that is not a field, it is a
-  //  lens.  Cropping the card frame and looking at it says so plainly: the surrounding patchwork is
-  //  legible inside the hedge, and it is the only reason the oval read as a film over the land.
-  //
-  //  The four passes over this before today all moved the COLOUR, and the comments there record
-  //  four measured rejections.  Two more were spent today trying to make the patch inherit the
-  //  ground under it instead -- once the field's own tone, which carries the headland and so painted
-  //  the field grid straight on through the oval, and once the parish's tone, which made a big
-  //  yellow plate in a parish of rape.  Both are gone.  The colour was never the fault: a mown field
-  //  IS a different colour from the standing crops round it, and the translucency was the artefact.
+  // went round -- at eighty metres, not two hundred and fifty, because at the longer scale the patch
+  // carried a weather gradient inside it and that is half of what made it read as fog. And the green
+  // has to be *in* it: R equal to G is grey, and a neutral patch laid over green ground is the one
+  // colour relationship a reader already has a word for.
   vec3 sward = vec3(0.470, 0.512, 0.330)
     * mix(1.0, 0.93 + 0.14 * vnoise(P * 0.012 + 3.3), keep(83.0, px));
-  // The mower's passes, which is the one structure a mown strip has and a crop does not. A club
-  // drives the machine up and down the running direction, so the ground carries stripes across the
-  // strip at the width of the cut: eleven metres, which is a working implement and is also, at
-  // 900 m, about four pixels -- the scale at which an airfield stops being a colour and starts
-  // being a place that somebody keeps. Without them the oval was a swatch of one flat tone inside
-  // a hedge, and a swatch is a sticker; with them the light runs along the turf and the eye reads
-  // worked ground.
-  //
-  // mowAmp is the box integral of one pass over the pixel -- the mean of a sinusoid of period 11 m
-  // across a ground width px is sinc(pi px / 11) times its value at the centre, which is exactly
-  // this ratio -- so where a pixel is wider than a pass the stripes average away to the mean
-  // instead of beating against the lattice into a moire that slides over the field as the aircraft
-  // moves. It is the same guard the crop rows above pay for, taken from the derivative rather than
-  // from a distance chosen by eye.
+  // The mower's passes, which is the one structure a mown strip has and a crop does not: eleven
+  // metres, a working implement's width, and the scale at which an airfield stops being a colour and
+  // starts being a place somebody keeps. mowAmp is the box integral of one pass over the pixel --
+  // the mean of a sinusoid of period 11 m across a ground width px is sinc(pi px / 11) times its
+  // value at the centre -- so where a pixel is wider than a pass the stripes average away to the
+  // mean instead of beating into a moire that slides over the field as the aircraft moves.
   float mowPx = abs(fwidth(qr.y));
   float mowPhase = 3.14159 * mowPx / 11.0;
   float mowAmp = mowPhase < 1.0e-4 ? 1.0 : sin(mowPhase) / mowPhase;
   sward *= 1.0 - 0.055 * mowAmp * (0.5 + 0.5 * sin(qr.y * 0.5712));
-  col = mix(col, sward, 1.0 - smoothstep(0.96, 1.02, oval));
-  // The boundary, which is the whole of the difference between an airfield and the weather.
-  //
-  // Without it this was a soft-edged pale patch, and the frame measured 130 of 255 inside against
-  // 97 outside with the change spread over the outer fifth of the radius -- which is what a patch
-  // of fog looks like from 900 m, and is what a reader called it. Two attempts at the boundary
-  // were looked at and rejected: a hard edge with nothing on it turned the fog into a plate laid
-  // on the land, and a line width guessed from the ground footprint per pixel came out twenty
-  // metres thick, because oval is an ellipse metric and not a ground distance. fwidth(oval) asks
-  // the question that is actually wanted -- how wide is this line on the screen -- and is what the
-  // strip and the aiming circle above already do for the same reason.
-  //
-  // It lets go once the ring is about a sixth of the field wide. At that size a hedge is no longer
-  // a line, it is a dark blotch the size of the airfield, and the airfield is a few pixels anyway.
-  //
-  // It is also now the hedge the rest of the map draws. This line was vec3(0.075, 0.145, 0.088) at
-  // 0.85 while every hedgerow in the landscape is vec3(0.135, 0.205, 0.125) at 0.40, so the one
-  // boundary that was meant to say "enclosure" was drawn twice as strong and a shade blacker than
-  // anything a farmer could have planted, and paired with a wide fwidth multiplier it made a thick
-  // soft dark band -- thickest on the foreshortened near side, which is the silhouette of a solid
-  // rather than of a field. Four builds at one frozen instant: the hedge's own colour at 0.5 and the
-  // narrower line read as a paddock, and 0.7 keeps the boundary findable where 0.5 starts to go.
-  float perEdge = fwidth(oval) * 0.8;
-  col = mix(col, vec3(0.110, 0.185, 0.105),
-    (1.0 - smoothstep(perEdge * 0.5, perEdge * 1.8, abs(oval - 1.0)))
-      * (1.0 - smoothstep(0.05, 0.15, perEdge)) * 0.70);
-  // Both of the airfield's lines -- the strip and the aiming circle -- are drawn a constant size on
-  // the screen rather than a constant size on the ground, for two reasons. One is the usual one: a
-  // line narrower than the pixel it lands in flickers as the aircraft moves. The other is what this
-  // used to look like. Fading a fixed-width line by the local footprint is not a fade around a
-  // circle, because the footprint on the near side of a circle is not the footprint on the far side,
-  // and the airfield in the card came out as a pale field with half a white ring round it -- a
-  // rendering fault to anyone who did not know the arithmetic. Widening with the footprint keeps the
-  // whole circle, and it lets go only when a ring 1.2 km around is a handful of pixels anyway.
-  float lineW = max(11.0, px);
-  float lines = 1.0 - smoothstep(70.0, 130.0, px);
-  // The strip is cut shorter again and driven on, so it is a shade paler than the sward it crosses
-  // and hard on both edges -- a mown line has a crisp edge in a way no crop row does.
-  col = mix(col, sward * 1.10, step(abs(qr.x), 330.0)
-    * (1.0 - smoothstep(lineW * 0.8, lineW * 1.3, abs(qr.y))) * 0.9 * lines);
-  // The aiming circle is a line 190 m out. It used to be written in units of its own radius, which
-  // put the white between 500 and 800 m from the field and laid a motorway across the valley floor --
-  // the brightest thing in the picture, twice.
-  float ring = abs(length(q) - 190.0);
-  col = mix(col, vec3(0.66, 0.65, 0.56),
-    (1.0 - smoothstep(lineW * 0.55, lineW, ring)) * lines * 0.8);
+  // And the cross-section a grass airfield actually has, which is the thing that stopped it being a
+  // card of one pale tone: a hard-mown runner, a graded strip beside it, and rough unimproved
+  // grassland out to the hedge. The margin is darker and patchier because it is cut once a year, if
+  // then, and it is why the mown part reads as kept -- a field that is all one colour is a crop.
+  float graded = 1.0 - smoothstep(55.0 - fwidth(qr.y), 55.0 + fwidth(qr.y), abs(qr.y));
+  sward *= mix(0.84, 1.0, graded)
+    * mix(1.0, 0.90 + 0.20 * vnoise(P * 0.031 + 5.1), keep(32.0, px) * (1.0 - graded));
+  // Full strength, and that matters: mixing the fill at 0.85 leaves a sixth of the hedgerows, the
+  // lanes and the cultivation rows showing THROUGH the airfield, so the patch carries both its own
+  // smooth tone and somebody else's boundaries, and from three hundred metres that is not a field.
+  float infield = 1.0 - smoothstep(0.985, 1.015, oval);
+  col = mix(col, sward, infield);
+  // The runway, the length of the field -- which is what a strip is. It used to stop short, and a
+  // blunt rectangle lying inside a paler rectangle is two graphics rather than one field. Written in
+  // metres and antialiased by the same fwidth that sizes everything else on this page, because the
+  // line it replaces was max(11.0, px) wide: a width that *grows* with distance, so by a couple of
+  // kilometres the strip had broadened back into the field and the only shape left was the outline,
+  // which is the thing this whole pass is trying to stop being. A band whose half-width approaches
+  // the pixel's own ground width fades to its mean coverage, which is what a distant pixel of a
+  // runway actually is.
+  float runY = 1.0 - smoothstep(24.0 - fwidth(qr.y), 24.0 + fwidth(qr.y), abs(qr.y));
+  col = mix(col, sward * 1.13 + vec3(0.014, 0.012, 0.005), runY * infield);
+  // The hedge: the boundary the rest of the map already draws, ten metres thick and about as dark,
+  // letting go once a pixel holds more of the ground than it is. It used to be a band a fifth of the
+  // field wide at 0.70 in a colour twice as black as any hedge a farmer could plant -- thickest on
+  // the foreshortened near side, which is the silhouette of a solid rather than of a field, and
+  // round a pale patch it is indistinguishable from a vignette.
+  float hedgeW = fwidth(oval) * 0.5;
+  // Gappy, because a hedge planted thirty years ago is not a line somebody drew. The gaps are
+  // twenty to forty metres -- three pixels of them at the altitude the day is flown at, and gone on
+  // the same keep gate as every other boundary feature, so at range the hedge closes up into the
+  // continuous tone it must average to rather than sparkling.
+  float gappy = mix(1.0, 0.45 + 0.55 * step(0.34, vnoise(q * 0.036 + 1.7)), keep(29.0, px));
+  col = mix(col, vec3(0.135, 0.205, 0.125),
+    (1.0 - smoothstep(hedgeW, hedgeW * 2.2, abs(oval - 1.0)))
+      * 0.62 * gappy * (1.0 - smoothstep(9.0, 18.0, px)));
 
   // The turnpoint of the leg, painted on the ground: a cream ring 460 m across and a dot in its
   // middle. The beacon above it is what you can see from ten kilometres; this is what tells you
