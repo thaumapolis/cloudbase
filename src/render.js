@@ -396,6 +396,7 @@ uniform vec4 uShadow[12];   // x, z, radius, strength -- the ground each cloud i
 uniform int uShadowCount;
 uniform vec3 uMark;         // x, z, 1.0 when a turnpoint is on the ground below
 uniform float uBlind;       // Sky.blindness at the eye -- see GLSL_BLIND
+uniform float uReach;       // m -- how far the clip rings reach from the eye
 ${GLSL_BLIND}
 out vec4 frag;
 
@@ -809,25 +810,33 @@ void main() {
   // shader makes, which is the only reason the line where the drawn world runs out can be
   // perspective rather than a colour. See GLSL_AIR for the two seams this replaces.
   vec3 vd = normalize(vView);
-  float fg = 1.0 - exp(-pow(vDist / 22000.0, 1.15));
-  // The heightmap is a square, and past its edge hAt clamps to the last row of samples it has,
-  // which is lit ground rather than air. The outer ring of the clipmap reaches 51.2 km and the data
-  // stops at 28, so that boundary is a straight line with corners at a fixed distance from the *eye*
-  // -- and a line at a fixed distance from the eye sweeps across the picture as the aircraft turns.
-  // observed 2026-12-17, from the operator: "horizontal-ish lines that are supposed to be a sky
-  // effect, but they turn with the airplane". Nothing about it is a sky effect: with the terrain pass
-  // switched off the lines are simply gone. What the distance was already doing at 28 km -- fading the
-  // ground 91 per cent of the way onto the air mass -- is finished off here instead, over the last
-  // quarter of the map, so the data ends inside fog rather than in daylight. The bounds are written
-  // with toFixed(1) because a bare 20160 is an integer literal and GLSL ES has no integer smoothstep;
-  // the compiler's whole complaint is "no matching overloaded function found".
-  float dataEdge = smoothstep(${(MAP_SIZE * 0.36).toFixed(1)}, ${(MAP_SIZE * 0.44).toFixed(1)},
-    max(abs(P.x), abs(P.y)));
-  fg = max(fg, dataEdge);
+  float haze = 1.0 - exp(-pow(vDist / 22000.0, 1.15));
+  // The drawn ground has to run out somewhere -- the clip rings reach uReach and no further -- and
+  // the line where it runs out is the horizon as far as the eye is concerned. It is therefore
+  // finished off on a radius from the eye, and from nothing else, because a circle round the eye is
+  // the only boundary that is level however the aircraft turns. Keyed to a place in the world
+  // instead -- which is what this was, a smoothstep over the last quarter of the map on the
+  // distance of the ground from the map's centre -- the fade draws the heightmap's square as a line
+  // across the sky, and a square that the observer stands 9 km off centre curves, leans, and swings
+  // round the picture as the nose comes round. Four operator reports said exactly that:
+  // "horizontal-ish lines ... but they turn with the airplane", then "when the plane tilts, the sky
+  // tilts with it". tools/sweep.mjs --axis heading --strips photographs one frozen afternoon from
+  // six headings, prints where the land ends in each, and writes a band round that edge stretched
+  // three times: before this change it drew an arc at every heading, and now it draws the land's own
+  // hills, which is all the drift a level horizon has.
+  //
+  // 0.586 of the reach is 30 km at the rings this project draws, so the haze takes the landscape
+  // over 21 km before the mesh does and the last of it goes exactly where the mesh does. rim and
+  // haze combine as the odds of still seeing ground rather than as a max, because a max holds the
+  // distance fog's 92 per cent to within 300 m of the ring's edge and then snaps the remainder shut
+  // -- a contour line again, the same mistake in a smaller hat.
+  //
   // Distance, not depression angle: anything gated on the depression angle draws that angle, and
   // on flat country the two-degree contour is a long pale curve across the middle of the picture,
   // running parallel to the horizon and impossible to mistake for anything but a shoreline.
   // There is no shoreline.
+  float rim = smoothstep(uReach * 0.586, uReach, vDist);
+  float fg = 1.0 - (1.0 - haze) * (1.0 - rim);
   lit = mix(lit, airMass(vd), clamp(fg, 0.0, 1.0));
   // The ground goes the same way the sky does, because in cloud it is not a distance you can see
   // but a distance you have. Same weight, same grey, one less thing to mistake for the horizon.
@@ -2010,6 +2019,11 @@ export const RINGS = [
 ];
 const GRID = 64;
 
+/** How far the drawn ground reaches from the eye, metres: the outer ring's half-extent. The terrain
+ *  shader fades the landscape onto the air on this radius, so it is a promise between the mesh and
+ *  the haze rather than a number in a shader -- `GROUND_REACH / 0.586` is where that fade starts. */
+const GROUND_REACH = (GRID / 2) * RINGS[RINGS.length - 1].cell;
+
 /** @param {number} hole how far in the innermost ring starts, as a fraction of the radius */
 function ringIndices(hole) {
   const idx = [];
@@ -2067,7 +2081,7 @@ export function createRenderer(canvas, heightmap) {
       'uBlind', 'uEye']);
   const terrain = program(gl, VS_TERRAIN, FS_TERRAIN,
     ['uVP', 'uOrigin', 'uCell', 'uHeight', 'uTexel', 'uCam', 'uSun', 'uHorizon', 'uZenith',
-      'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark', 'uBlind']);
+      'uField', 'uFieldDir', 'uShadow', 'uShadowCount', 'uMark', 'uBlind', 'uReach']);
   const cloud = program(gl, VS_CLOUD, FS_CLOUD,
     ['uVP', 'uCam', 'uFogFar', 'uSun', 'uSunTint', 'uShade', 'uZenith', 'uHorizon', 'uBlind',
       'uFar']);
@@ -2379,6 +2393,7 @@ export function createRenderer(canvas, heightmap) {
     gl.uniform4fv(terrain.u.uShadow, shadowData);
     gl.uniform1i(terrain.u.uShadowCount, shadows);
     gl.uniform1f(terrain.u.uBlind, blind);
+    gl.uniform1f(terrain.u.uReach, GROUND_REACH);
     gl.uniform2f(terrain.u.uField, FIELD.x, FIELD.z);
     gl.uniform1f(terrain.u.uFieldDir, FIELD.runwayBearing);
     const mark = v.markers !== undefined && v.markers.length > 0 ? v.markers[0] : null;
