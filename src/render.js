@@ -34,15 +34,31 @@ import { WINGLET_TOP, WINGLET_Z } from './cam.js';
 /**
  * Sky colours at the two places they matter: overhead, and in the band the terrain fogs into.
  *
- * Chosen by photographing eight pairs of these two colours at one frozen moment of one flight and
- * looking at the tiles. The pair before this put the sky between two cumuli at 156 of 255 against
- * the sunlit crown of one at 160 -- four levels, which is no separation at all, and is why a cloud
- * line that the geometry draws beautifully still read as grey smudges. It is now 129 against 159:
- * the piles stand off the sky, and the sky has a top and a floor.
+ * Chosen, as everything in this file is, by photographing candidates at one frozen moment of one
+ * flight and looking at the tiles. The pair two builds back put the sky between two cumuli at 156
+ * of 255 against the sunlit crown of one at 160 -- four levels, which is no separation at all, and
+ * is why a cloud line that the geometry draws beautifully still read as grey smudges.
  *
- * The horizon went the other way, from milky to cool, because the old one was bright enough that
- * the far ground and the air above it were the same brightness -- a landscape with no horizon in
- * it, only a colour that keeps going.
+ * The pair this one replaces fixed *that* and went wrong the other way, which is a thing only a
+ * measurement catches. Measured off one frozen afternoon at 1280x800 with `tools/tonestat.mjs`,
+ * the band from the land's edge to twelve degrees up came back at chroma 20 with B - R = +4: a
+ * veil with no blue in it. Distance in clean air goes blue, and distance that goes grey has gone
+ * through milk -- the far fields lost their colour into the haze, and the haze sat 100 levels
+ * brighter than the ground under it, so the whole lower third read as fog rather than as the tens
+ * of kilometres of countryside between the field and the ring the ground fades out on.
+ *
+ * Where the milk came from is one line of `airMass`: the forward-scatter wedge mixes 85 per cent
+ * toward `uHorizon * WARM`, and the old WARM of (1.34, 1.11, 0.86) is R 56 per cent over B, which
+ * at that mix *replaced* the horizon's blue with (212, 204, 175). Whitening upwind of the sun is
+ * real; grey-cream everywhere below twenty degrees is not. (1.22, 1.07, 0.92) keeps the wedge as
+ * a warm side and gives the blue back, and GLARE goes with it, 0.06 to 0.05.
+ *
+ * The same photograph, after: the open sky between two cumuli moves from #6f87a3 (chroma 51) to
+ * #5d7daf (chroma 82) while the crown of the pile beside it holds at 162 of 255, so the
+ * separation the earlier pair was chosen for goes from 32 levels to 40 instead of being spent --
+ * the crown now stands off the sky by hue as well as by brightness. The haze band goes from +4 to
+ * +50 of blue and drops 11 levels of luminance, and the far ground goes from R-heavy (-26) to
+ * neutral (+2), which is what aerial perspective looks like when it is air rather than haze.
  */
 /**
  * The backlit cumulus response: how much of the pile's own light is taken when the eye looks
@@ -51,8 +67,8 @@ import { WINGLET_TOP, WINGLET_Z } from './cam.js';
  */
 const BACKLIGHT = 0.30;
 const BACK_POW = 4.0;
-const SKY_ZENITH = [0.045, 0.20, 0.45];
-const SKY_HORIZON = [0.62, 0.72, 0.80];
+const SKY_ZENITH = [0.030, 0.150, 0.44];
+const SKY_HORIZON = [0.545, 0.700, 0.875];
 
 // The airmass: one expression for what the sky looks like in a given direction, shared by the
 // shader that paints the sky and the shader that fades the far ground into it.
@@ -71,11 +87,11 @@ const SKY_HORIZON = [0.62, 0.72, 0.80];
 // the line at all but the base of a cloud bank thirty kilometres out, which is why a measurement
 // like that has to say which object it is standing on before it can say anything about the sky.)
 const GLSL_AIR = `
-const vec3 WARM = vec3(1.34, 1.11, 0.86);
+const vec3 WARM = vec3(1.22, 1.07, 0.92);
 // The broad forward glare, in the sun's azimuth only.  Azimuthal rather than a dot with the sun
 // itself so that the sky at its own line and the ground under that line are handed the same
 // number: the sky's version is weighted by how low the ray is, and at the line that weight is one.
-const float GLARE = 0.06;
+const float GLARE = 0.05;
 
 // The lobe is written as (1 + cos)/2 raised to a power rather than as cos clamped at zero, and the
 // reason is a line.  pow(max(cos, 0.0), 1.7) has an infinite slope where it meets its own clamp --
