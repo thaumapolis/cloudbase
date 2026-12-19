@@ -1756,6 +1756,91 @@ function program(gl, vs, fs, uniforms) {
 }
 
 /**
+ * Where the aileron hinge runs across a wing, in chord fractions aft of the leading edge.
+ *
+ * The break is the longest thing on the upper surface that is not the surface's own edge, which is
+ * what survives a view that flattens the planform: at the banks this game is spent in the deck is a
+ * few pixels wide, and this line is the only thing running along it.
+ */
+const HINGE_CHORD = 0.58;
+
+/**
+ * Points per surface around a section. The nose is where the curvature is, so `sectionLoop` spaces
+ * them by cosine and the first facet stands 22 mm off the leading edge of a 1.28 m root chord.
+ */
+const SECTION_POINTS = 12;
+
+/**
+ * One section of a lifting surface, as a closed loop of points in chord fractions.
+ *
+ * A slab is the wrong shape to be seen in. The chase eye meets a rolled wing within a few degrees of
+ * its own plane -- 7.5 degrees at full bank on a desktop frame, per `src/cam.js` -- so the whole
+ * airframe arrives as the *edge* of everything, and a box's edge is one quad carrying one normal. At
+ * full bank the wing projected as a flat-toned bar four pixels wide and 470 px long across the
+ * middle of the picture, which reads as a scratch on the world rather than as a wing
+ * (`tests/golden/turn.png`, looked at 2026-12-19). A section is a rounded nose and a wedge aft, so
+ * its normals turn through a half-turn on the way round: the same four pixels then carry a lit nose,
+ * a shaded flank and a dark trailing wedge, which is what a photograph of a turning sailplane shows.
+ * The argument is stronger for the stabiliser still, which had no edge faces at all -- an upper
+ * surface and a lower surface meeting in midair, so seen near its plane you could look through it.
+ *
+ * The closed forms are NACA's four-digit pair, a thickness distribution on a cambered mean line
+ * (NACA TR 537, written out at
+ * https://en.wikipedia.org/wiki/NACA_airfoil#Equations_for_the_normal_cambered_plate_thickness_shapes).
+ * Both are fractions of chord here. `thick` reproduces what the slab's own half-thicknesses already
+ * said -- 0.176 m of 1.28 m at the root and 0.028 m of 0.40 m at the tip -- and a camber of four
+ * parts in a hundred at the root, going flat outboard, is the class of section a 15 m sailplane
+ * carries. The coefficient on the fourth power is the blunt one, -0.1015 rather than -0.1036, which
+ * leaves a trailing edge some six millimetres thick at the root instead of a mathematical line you
+ * can see the sky through: it has to be drawn, because it is one of the faces an edge-on view meets.
+ *
+ * @param {number} thick total thickness over chord
+ * @param {number} camber the mean line's peak rise over chord
+ * @param {{deck: number, aft: number, belly: number, edge: number}} tints
+ * @returns {{x: number, y: number, tint: number}[]} chord fractions aft and up, with the tint of the
+ *   facet starting at each point, walking the outline nose-to-tail over the top
+ */
+function sectionLoop(thick, camber, tints) {
+  const CREST = 0.42;   // where the mean line crests, in chord fractions
+  /** @type {number[][]} */
+  const upper = [];
+  /** @type {number[][]} */
+  const lower = [];
+  let top = 0;
+  for (let i = 0; i <= SECTION_POINTS; i += 1) {
+    // Cosine spacing puts the points where the curvature is. Spacing them evenly along the chord
+    // leaves the nose one flat facet, and the nose is the part of a section you can never mistake.
+    const xi = (1 - Math.cos((i / SECTION_POINTS) * Math.PI)) / 2;
+    const yt = 5 * thick * (0.2969 * Math.sqrt(xi) - 0.1260 * xi - 0.3516 * xi * xi
+      + 0.2843 * xi * xi * xi - 0.1015 * xi * xi * xi * xi);
+    const yc = xi <= CREST
+      ? (camber / (CREST * CREST)) * (2 * CREST * xi - xi * xi)
+      : (camber / ((1 - CREST) * (1 - CREST))) * ((1 - 2 * CREST) + 2 * CREST * xi - xi * xi);
+    top = Math.max(top, yc + yt);
+    upper.push([xi, yc + yt]);
+    lower.push([xi, yc - yt]);
+  }
+  // Sit the section by its deck. The upper edge is the line a pilot reads the bank against, and it
+  // is the one line in here that must not move out from under that reading; camber is paid for by
+  // lifting the nose and the belly instead.
+  const sink = thick - top;
+  /** @type {{x: number, y: number, tint: number}[]} */
+  const loop = [];
+  for (let i = 0; i <= SECTION_POINTS; i += 1) {
+    loop.push({
+      x: upper[i][0],
+      y: upper[i][1] + sink,
+      tint: upper[i][0] < HINGE_CHORD ? tints.deck : tints.aft,
+    });
+  }
+  loop[SECTION_POINTS].tint = tints.edge;
+  for (let i = SECTION_POINTS; i >= 0; i -= 1) {
+    loop.push({ x: lower[i][0], y: lower[i][1] + sink, tint: tints.belly });
+  }
+  return loop;
+}
+
+/**
  * A 15 m sailplane, in metres: +x forward, +y up, +z right wing.
  *
  * Lofted from cross-sections rather than placed by eye, with each quad's winding chosen so its
@@ -1819,6 +1904,52 @@ function gliderMesh() {
     }
   }
 
+  /**
+   * Run one spanwise panel between two stations, all the way round the section.
+   *
+   * The loop is closed, so the rounded nose and the blunt trailing edge are faces like any other and
+   * not gaps an edge-on view can see through. Each station carries its own loop because the thickness
+   * tapers with the chord, and a panel whose two ends shared one loop would step at every station.
+   *
+   * @param {{le: number, te: number, y: number}} a the inboard station
+   * @param {{le: number, te: number, y: number}} b the outboard one
+   * @param {number} az @param {number} bz their spanwise positions, this side's sign applied
+   * @param {{x: number, y: number, tint: number}[]} la @param {{x: number, y: number, tint: number}[]} lb
+   * @returns {void}
+   */
+  function loft(a, b, az, bz, la, lb) {
+    const ca = a.le - a.te;
+    const cb = b.le - b.te;
+    for (let k = 0; k < la.length; k += 1) {
+      const p = la[k];
+      const q = la[(k + 1) % la.length];
+      const pr = lb[k];
+      const qr = lb[(k + 1) % lb.length];
+      quad([a.le - p.x * ca, a.y + p.y * ca, az], [a.le - q.x * ca, a.y + q.y * ca, az],
+        [b.le - qr.x * cb, b.y + qr.y * cb, bz], [b.le - pr.x * cb, b.y + pr.y * cb, bz],
+        p.tint, [0.5 - 0.5 * (p.x + q.x), 0.5 * (p.y + q.y), 0]);
+    }
+  }
+
+  /**
+   * Close the outboard end of a lofted surface with a fan over its own section, so the tip is a
+   * blunt end rather than the mouth of a tube.
+   *
+   * @param {{x: number, y: number, tint: number}[]} loop the section at this station
+   * @param {number} le @param {number} chord @param {number} y the station, in the airframe
+   * @param {number} z spanwise @param {number} side which wing @param {number} tint
+   * @returns {void}
+   */
+  function capSection(loop, le, chord, y, z, side, tint) {
+    for (let k = 0; k < loop.length; k += 1) {
+      const p = loop[k];
+      const q = loop[(k + 1) % loop.length];
+      quad([le - 0.5 * chord, y, z], [le - p.x * chord, y + p.y * chord, z],
+        [le - q.x * chord, y + q.y * chord, z], [le - q.x * chord, y + q.y * chord, z],
+        tint, [0, 0, side]);
+    }
+  }
+
   // Fuselage stations: half-width, belly and deck height. Tapered to a point at both ends so the
   // tube closes itself and there is no cap to see through.
   const FUSE = [
@@ -1843,8 +1974,14 @@ function gliderMesh() {
     quad([a.x, a.lo, a.w], [b.x, b.lo, a.w], [b.x, b.hi, a.w], [a.x, a.hi, a.w], WHITE, [0, 0, 1]);
   }
 
-  // Wing stations out the right half-span: leading and trailing edge, half thickness, and the
-  // dihedral that lifts the tips. Taper and thickness fall off the way a real root-to-tip does.
+  // Wing stations out the right half-span: the two chord ends, thickness over chord, the mean line's
+  // camber, and the dihedral that lifts the tips. Taper and thickness fall off the way a real
+  // root-to-tip does.
+  //
+  // `le` is the leading edge, which under +x forward is the *larger* of the two ends. They were
+  // named the other way round and a slab could not show it: the deck's two-tone break has been
+  // running 0.2 m forward of where an aileron hinge sits, and the winglet below has been sweeping
+  // its tip forward instead of aft. A section shows both, so the names now say what is meant.
   //
   // Both this and the stabiliser start *inside* the hull, and that is load-bearing. The hull is
   // 0.305 m half-width at its widest and the wing used to begin at z = 0.34, which left a slot of
@@ -1853,45 +1990,30 @@ function gliderMesh() {
   // hover next to one. The first station is buried, so the visible wing starts where it always did
   // and the join is filled.
   const WING = [
-    { z: 0.02, le: -0.62, te: 0.66, t: 0.088, y: 0.30 },
-    { z: 0.34, le: -0.62, te: 0.66, t: 0.088, y: 0.30 },
-    { z: 2.30, le: -0.54, te: 0.56, t: 0.072, y: 0.37 },
-    { z: 4.70, le: -0.44, te: 0.45, t: 0.052, y: 0.45 },
-    { z: 6.70, le: -0.33, te: 0.33, t: 0.033, y: 0.52 },
-    { z: 7.50, le: -0.20, te: 0.20, t: 0.014, y: 0.55 },
+    { z: 0.02, le: 0.66, te: -0.62, tc: 0.138, cam: 0.040, y: 0.30 },
+    { z: 0.34, le: 0.66, te: -0.62, tc: 0.138, cam: 0.040, y: 0.30 },
+    { z: 2.30, le: 0.56, te: -0.54, tc: 0.131, cam: 0.034, y: 0.37 },
+    { z: 4.70, le: 0.45, te: -0.44, tc: 0.117, cam: 0.026, y: 0.45 },
+    { z: 6.70, le: 0.33, te: -0.33, tc: 0.100, cam: 0.018, y: 0.52 },
+    { z: 7.50, le: 0.20, te: -0.20, tc: 0.070, cam: 0.010, y: 0.55 },
   ];
+  const PLAIN = { deck: WHITE, aft: AILERON, belly: UNDERSIDE, edge: WHITE };
   for (const side of [-1, 1]) {
     const nav = side > 0 ? NAV : RED;
+    // The nav colour goes on the outboard panel, deck and belly both, for the reason the winglet
+    // below gives: the wing's end is what a flattening view must not be allowed to eat, and in a
+    // turn away from the chase eye it is the underside that faces it.
+    const navTints = { deck: nav, aft: nav, belly: nav === RED ? RED : UNDERSIDE, edge: nav };
     for (let i = 0; i < WING.length - 1; i += 1) {
       const a = WING[i];
       const b = WING[i + 1];
-      const az = a.z * side;
-      const bz = b.z * side;
-      const tint = i === WING.length - 2 ? nav : WHITE;
-      // The upper surface is two-tone aft of 58 per cent of the chord, and the break runs the whole
-      // span. The hinge line is the longest thing on the wing that is not its own edge, so it is
-      // what survives a view that flattens the planform.
-      const ah = a.le + (a.te - a.le) * 0.58;
-      const bh = b.le + (b.te - b.le) * 0.58;
-      quad([a.le, a.y + a.t, az], [ah, a.y + a.t, az], [bh, b.y + b.t, bz], [b.le, b.y + b.t, bz],
-        tint, [0, 1, 0]);
-      quad([ah, a.y + a.t, az], [a.te, a.y + a.t, az], [b.te, b.y + b.t, bz], [bh, b.y + b.t, bz],
-        tint === WHITE ? AILERON : tint, [0, 1, 0]);
-      // The nav colour outboard on the belly as well as the deck, for the same reason the deck
-      // wears it: the wing's end is what a flattening view must not be allowed to eat, and in a turn
-      // away from the chase eye it is the underside that faces it. A pale blade is legible; a pale
-      // blade with a coloured end says how long the wing is, and which end is the left.
-      quad([a.le, a.y - a.t, az], [a.te, a.y - a.t, az], [b.te, b.y - b.t, bz], [b.le, b.y - b.t, bz],
-        tint === RED ? RED : UNDERSIDE, [0, -1, 0]);
-      quad([a.le, a.y - a.t, az], [a.le, a.y + a.t, az], [b.le, b.y + b.t, bz], [b.le, b.y - b.t, bz],
-        WHITE, [-1, 0, 0]);
-      quad([a.te, a.y - a.t, az], [a.te, a.y + a.t, az], [b.te, b.y + b.t, bz], [b.te, b.y - b.t, bz],
-        WHITE, [1, 0, 0]);
+      const tints = i === WING.length - 2 ? navTints : PLAIN;
+      loft(a, b, a.z * side, b.z * side,
+        sectionLoop(a.tc, a.cam, tints), sectionLoop(b.tc, b.cam, tints));
     }
     const tip = WING[WING.length - 1];
-    quad([tip.le, tip.y - tip.t, tip.z * side], [tip.te, tip.y - tip.t, tip.z * side],
-      [tip.te, tip.y + tip.t, tip.z * side], [tip.le, tip.y + tip.t, tip.z * side], nav,
-      [0, 0, side]);
+    capSection(sectionLoop(tip.tc, tip.cam, navTints), tip.le, tip.le - tip.te, tip.y,
+      tip.z * side, side, nav);
     // Winglets, in the nav colour of the side they stand on.
     //
     // They are on a 15 m sailplane for the reason they are on any 15 m sailplane -- induced drag --
@@ -1902,13 +2024,16 @@ function gliderMesh() {
     // survive, because the eye sits inboard of the tips and meets the plate face-on at every bank.
     // So this is where the wing ends, and the angle it leans at is the angle the wing leans at.
     //
+    // Its top corner sweeps aft, which is how a winglet is built: the corner is the furthest thing
+    // out on the aircraft and it is the mark the eye finds first at a steep bank, so it should agree
+    // with the wing's own trailing edge rather than point the way the air is coming from.
     // Both faces are drawn: the chase view and the look-back view see one each, and so does the
     // other glider coming the other way. The base is buried 0.1 m into the wing for the same reason
     // the wing root is buried in the hull -- a surface grows out of another one; it does not hover
     // beside it with daylight along the join.
     const wz = WINGLET_Z * side;
     for (const facing of [1, -1]) {
-      quad([-0.26, 0.45, wz], [0.24, 0.45, wz], [0.12, WINGLET_TOP, wz], [0.0, WINGLET_TOP, wz],
+      quad([0.24, 0.45, wz], [-0.26, 0.45, wz], [-0.14, WINGLET_TOP, wz], [0.06, WINGLET_TOP, wz],
         nav, [0, 0, side * facing]);
     }
   }
@@ -1917,22 +2042,24 @@ function gliderMesh() {
   const TAIL = [
     // Same story: the tail cone is down to 0.06 m half-width here, so a stabiliser rooted at 0.18
     // was a plate standing behind the aircraft with a gap you could fly a bird through.
-    { z: 0.02, le: -3.28, te: -2.82, t: 0.030, y: 0.22 },
-    { z: 0.18, le: -3.28, te: -2.82, t: 0.030, y: 0.22 },
-    { z: 1.15, le: -3.46, te: -3.10, t: 0.022, y: 0.24 },
-    { z: 1.92, le: -3.62, te: -3.38, t: 0.012, y: 0.26 },
+    { z: 0.02, le: -2.82, te: -3.28, tc: 0.130, cam: 0.010, y: 0.22 },
+    { z: 0.18, le: -2.82, te: -3.28, tc: 0.130, cam: 0.010, y: 0.22 },
+    { z: 1.15, le: -3.10, te: -3.46, tc: 0.122, cam: 0.010, y: 0.24 },
+    { z: 1.92, le: -3.38, te: -3.62, tc: 0.100, cam: 0.010, y: 0.26 },
   ];
+  // Nearly flat, which is what a stabiliser is: the mainplane's camber is what carries the aircraft
+  // and the tail is there to trim it, so it wears one part of camber in a hundred of its own.
+  const TAIL_TINTS = { deck: WHITE, aft: WHITE, belly: UNDERSIDE, edge: WHITE };
   for (const side of [-1, 1]) {
     for (let i = 0; i < TAIL.length - 1; i += 1) {
       const a = TAIL[i];
       const b = TAIL[i + 1];
-      const az = a.z * side;
-      const bz = b.z * side;
-      quad([a.le, a.y + a.t, az], [a.te, a.y + a.t, az], [b.te, b.y + b.t, bz], [b.le, b.y + b.t, bz],
-        WHITE, [0, 1, 0]);
-      quad([a.le, a.y - a.t, az], [a.te, a.y - a.t, az], [b.te, b.y - b.t, bz], [b.le, b.y - b.t, bz],
-        UNDERSIDE, [0, -1, 0]);
+      loft(a, b, a.z * side, b.z * side,
+        sectionLoop(a.tc, a.cam, TAIL_TINTS), sectionLoop(b.tc, b.cam, TAIL_TINTS));
     }
+    const tip = TAIL[TAIL.length - 1];
+    capSection(sectionLoop(tip.tc, tip.cam, TAIL_TINTS), tip.le, tip.le - tip.te, tip.y,
+      tip.z * side, side, WHITE);
   }
   for (const side of [-1, 1]) {
     quad([-3.05, 0.24, 0.02 * side], [-3.62, 1.52, 0.02 * side], [-3.86, 1.52, 0.02 * side],
