@@ -419,6 +419,10 @@ float vnoise(vec2 p) {
 // cent toward its parish, came out one muddy olive and the valley read as a painted floor.  The
 // extremes are rare on purpose (rape 9 per cent of fields, the dark pair 16 per cent together) so
 // the eye still reads a parish before it reads a field.
+// The mean of that palette.  A parish wants to say something about its soil, and the way to say it
+// without rewriting every field is to multiply by a crop tone divided by this: the average country
+// is then left exactly as bright as it was, and only the family relationship changes.
+const vec3 CROP_MEAN = vec3(0.470, 0.454, 0.254);
 vec3 crop(float h) {
   if (h < 0.07) return vec3(0.700, 0.620, 0.240);   // oilseed rape, still in flower
   if (h < 0.16) return vec3(0.575, 0.430, 0.255);   // barley going yellow
@@ -432,6 +436,23 @@ vec3 crop(float h) {
   if (h < 0.86) return vec3(0.390, 0.445, 0.230);   // hay, cut and drying
   if (h < 0.94) return vec3(0.540, 0.500, 0.375);   // set-aside, dry and pale
   return vec3(0.115, 0.180, 0.125);                 // conifer plantation, blue-green and dark
+}
+// The crops a WHOLE parish goes to.  A tenant who puts all his land into oilseed rape is a fact
+// about England and the reason the country is navigable from the air; a parish of set-aside is not
+// a thing that exists, and a parish of potatoes is not a thing either -- both are grown on a few
+// fields by whoever has the contract, and a parish of conifer plantation is a decision the
+// Forestry Commission made about ground nobody could plough, which the woods below already paint.
+// Drawing a monoculture from the whole palette is what laid slabs a parish wide across the middle
+// distance: the palest three of the eleven tones are the colour of concrete, at 27 per cent of
+// parishes, and the darkest -- conifer, at 0.115 -- half as bright again as the mixed parish it
+// replaced, which put a shaded near field at 36 of 255 where the baseline had 69.  These five are
+// the crops a parish puts all of its land into.
+vec3 monoculture(float h) {
+  if (h < 0.20) return vec3(0.700, 0.620, 0.240);   // oilseed rape
+  if (h < 0.40) return vec3(0.575, 0.430, 0.255);   // barley
+  if (h < 0.60) return vec3(0.505, 0.520, 0.285);   // lea
+  if (h < 0.80) return vec3(0.620, 0.575, 0.360);   // wheat
+  return vec3(0.300, 0.380, 0.135);                 // maize
 }
 // How wide a field is at this point, in metres, on each of the two axes.  Two decisions, because
 // the landscape made two.  A parish enclosed at one moment at one scale -- medieval 120 m or
@@ -501,6 +522,12 @@ void main() {
   // distance, because being legible is a property of the image and not of the map: the same
   // hedgerow is crisp at two kilometres in level flight and gone at two hundred in a steep turn.
   float px = max(fwidth(P.x), fwidth(P.y));
+  // The two finest things in the landscape are both boundary features: a hedge three to nine
+  // metres wide, and the strip at the edge of each field that a tractor turns on. They are the
+  // first to pass what a pixel can hold, so they retire on one gate. Below about a pixel and a
+  // half of ground a hedge is no longer a hedge, it is a grey wash, and letting it alias is what
+  // turned the middle distance into a screen door.
+  float near = 1.0 - smoothstep(4.0, 9.0, px);
 
   // Two rotated grids.  One is the patchwork with its hedgerows; the other is a kilometre of
   // parish that decides whether the patchwork is even allowed -- orchard, heath, common.  The
@@ -525,19 +552,36 @@ void main() {
   // because the field's own axes are no longer the same length as each other.
   vec2 f = fract(R / g);
   float edge = min(min(f.x, 1.0 - f.x) * g.x, min(f.y, 1.0 - f.y) * g.y);
-  vec3 col = crop(hash(cell));
-  // Every field in the parish is a bit the same colour, which is what a landscape of ten
-  // thousand small decisions by ten thousand tenants actually looks like.  This was half; half was
-  // also what flattened the whole valley to one tone, and the parish still holds with less.
-  // The parish mix is what makes a valley read as ten thousand decisions rather than one shader,
-  // and at a flat 0.34 every field in sight was a little the same colour -- which, with a palette
-  // the same hue family throughout, flattened the whole landscape to one sage tone. Two thirds of
-  // parishes keep the half-and-half; the other third grow one thing, because a tenant who has put
-  // the whole of his land into oilseed rape is exactly what makes a landscape navigable from the
-  // air: a yellow hundred hectares next to a dark green one is a place you can say you are over.
-  col = mix(col, crop(hash(floor(R / 1900.0))), mix(0.34, 0.74, step(0.66, parish)));
-  col = mix(col, vec3(0.255, 0.315, 0.200), step(0.78, parish) * 0.6);
-  col = mix(col, vec3(0.500, 0.465, 0.355), step(parish, 0.10) * 0.5);
+  // Parish SOIL, not parish colour.  Every field in a parish shares ground, drainage and four
+  // centuries of the same tenants, and until 2026-12-19 that was said by mixing the fields toward
+  // one tone -- 0.34 of the way for two thirds of parishes and 0.74 for the rest, with two further
+  // land uses laid on at 0.6 and 0.5 as flat plates.  Ablating the whole parish block on the cruise
+  // frame changes 42 per cent of its pixels and the picture underneath them: the two-to-five
+  // kilometre band, where a field is ten to thirty pixels across and its hedgerow has already
+  // retired, came out as a soft grey stain because the mix had taken the difference between
+  // neighbouring crops with it.  A tint multiplies, so that ratio survives: the parish still reads
+  // as a region, and the mosaic inside it reads as fields.  Orchard, heath and common -- the ground
+  // that was never the patchwork -- are biases on the same terms rather than plates.
+  // Bounded, and the two statements do not stack.  Multiplying a soil tint by a land-use tint is
+  // how this read for a week: a parish whose hash happened to land on conifer plantation and whose
+  // land use happened to be heath came out at 0.52 of the light of the parish next door, and the
+  // cruise frame showed the result as a dark slab a parish wide with soft blotches inside it.  A
+  // parish makes ONE statement about itself, and none of them is strong enough to be a slab.
+  vec3 bias = mix(vec3(1.0), clamp(crop(parish) / CROP_MEAN, 0.72, 1.30), 0.30);
+  // Orchard, heath and common -- the ground that was never the patchwork -- stands in place of the
+  // soil rather than on top of it, because land use is the louder fact about a field than soil is.
+  bias = mix(bias, vec3(0.80, 0.87, 0.74), step(0.78, parish));
+  bias = mix(bias, vec3(1.14, 1.11, 1.05), step(parish, 0.10));
+  // A third of parishes have all gone to one crop, which is a place you can say you are over.
+  float mono = step(0.66, parish);
+  vec3 col = mix(crop(hash(cell)), monoculture(parish), mono) * bias;
+  // What one pixel of ground averages to once the fields in it are smaller than the pixel -- the
+  // mean of the parish rather than one of its fields.  This used to be crop(parish), an arbitrary
+  // single tone for an arbitrary single parish, and the middle distance showed the result as slabs
+  // a kilometre and a half wide of one colour, including pale grey-tan ones that read as concrete
+  // laid on the land.  A mixed parish averages to the palette under its own soil; a monoculture
+  // averages to the crop it is, which is the same colour its near-field self already is.
+  vec3 farTone = mix(CROP_MEAN, monoculture(parish), mono) * bias;
   // Soil, dryness and the wet corner at the bottom of each field, on a scale of eighty metres, and
   // a hundred and sixty metres of it on top: a field is never one colour, and it is the flat square
   // that reads as a quilt -- muting the palette between neighbours cannot fix a shape with nothing
@@ -551,23 +595,36 @@ void main() {
   // nine hundred metres this is the difference between a field and a painted square, and a
   // painted square is the one thing a landscape of ten thousand separate decisions never looks
   // like. A quarter of the fields are shown being a different crop from themselves.
+  // The patch's own wavelength, in metres: the noise runs 2.6 cells across a field, so this is the
+  // field over 2.6 -- finer than the fields, which is why it has to retire before they do.
+  // Which way the driver started, needed twice: by the rows below, and by the loads of crop here.
+  float rdirA = hash(cell + 1.7) * 3.14159;
+  vec2 rdir = vec2(cos(rdirA), sin(rdirA));
+  // What is growing is not uniform across a field: a crop goes in in loads, the mix changes between
+  // years, and the corner that drains badly stays a darker green into autumn.  It is elongated
+  // along the cultivation because that is the way a load is driven and a wet corner is ploughed --
+  // forty-six metres across, a hundred and seventy along -- and the offset by cell means a load is
+  // cut off by the hedge rather than straddling it.  Round blobs of an unrelated crop at half
+  // strength, which is what this was, are the single thing in the near field that reads as a smear
+  // on the lens rather than as a field: the same geometry read as smudges at every distance.
+  vec2 loadUV = vec2(dot(R, rdir) / 170.0, dot(R, vec2(-rdir.y, rdir.x)) / 46.0) + cell * 1.7;
   col = mix(col, crop(hash(cell + 5.9)),
-    smoothstep(0.46, 0.78, vnoise(f * 2.6 + cell * 1.7)) * 0.5);
+    smoothstep(0.50, 0.84, vnoise(loadUV)) * 0.32 * keep(46.0, px));
   // The headland: the strip at the edge the tractor turns on, cut to stubble and always a shade
   // paler and drier than the middle of the field. It is also what makes a boundary read as two
   // fields meeting rather than as one field with a line drawn on it.
   // Twelve metres of it was a tractor turning on a five-metre verge, and the rest was the hedge's
   // own soft edge doing the same job twice more.
-  col = mix(col, crop(hash(cell + 9.4)), (1.0 - smoothstep(2.0, 7.0, edge)) * 0.34);
+  // Nine metres of pale strip with no gate at all until 2026-12-19: at twenty metres of ground
+  // behind a pixel, whether a pixel lands on it is a lottery, and a lottery of pale pixels is what
+  // crawled across the middle distance as the ship moved.
+  col = mix(col, crop(hash(cell + 9.4)), (1.0 - smoothstep(2.0, 7.0, edge)) * 0.34 * near);
 
   // Hedgerows.  A third of them have been pulled down to make one big field, and the rest are
   // between three and nine metres wide -- an enclosure history rather than a tiling, so no two
   // kilometres of it repeat.  Dark green rather than black, because a black lattice at this
   // height is a chessboard.
   float ink = hedgeCoverage(R);
-  // Below about a pixel and a half of ground a hedge is no longer a hedge, it is a grey wash,
-  // and letting it alias is what turned the middle distance into a screen door.
-  float near = 1.0 - smoothstep(4.0, 9.0, px);
   ink *= near;
   col = mix(col, vec3(0.135, 0.205, 0.125), ink * 0.40);
   // A hedge is laid, and every thirty metres or so a hawthorn has been left to grow out of it.
@@ -604,8 +661,6 @@ void main() {
 
   // The cultivation itself: rows twelve metres apart, running whichever way the driver started,
   // and gone before they can beat against the pixel grid.
-  float rdirA = hash(cell + 1.7) * 3.14159;
-  vec2 rdir = vec2(cos(rdirA), sin(rdirA));
   // What a pixel of ground actually holds of a sine it cannot resolve is not nothing: the box
   // integral over one period is sinc(p / period), still 0.64 at half a period, which is the last
   // spacing before the rows start beating against the grid. So the amplitude is what falls off,
@@ -646,7 +701,7 @@ void main() {
   // in metres of ground, because two hundred metres means one thing beside a farm and another
   // inside a parish of four-hundred-metre paddocks.
   float across = min(g.x, g.y) / max(px, 1.0e-3);
-  col = mix(col, crop(hash(floor(R / 1900.0))), 1.0 - smoothstep(1.6, 4.0, across));
+  col = mix(col, farTone, 1.0 - smoothstep(1.6, 4.0, across));
 
   // Woods.  The steep ground kept its trees because nobody could plough it; the flat ground has
   // plantations of its own.  Canopy ink at the near end, so a wood is a texture rather than a
