@@ -851,8 +851,28 @@ void main() {
   float shade = 0.0;
   for (int i = 0; i < 12; i += 1) {
     if (i >= uShadowCount) break;
-    vec2 d = (P - uShadow[i].xy) / uShadow[i].z;
-    shade += uShadow[i].w * exp(-dot(d, d) * 1.05);
+    vec2 q = P - uShadow[i].xy;
+    float len = length(q);
+    // WHAT A CLOUD'S SHADOW ACTUALLY LOOKS LIKE.  This was a gaussian -- exp(-d^2 * 1.05) out to
+    // the cloud's own radius -- which spreads the whole darkening over a kilometre of soft ramp, and
+    // a soft round ramp on the land reads as a vignette, a smudge, anything but weather.  Two facts
+    // say otherwise.  A cumulus base is cauliflower, so the outline has lobes a third of the
+    // pile's width across, and the sun is 0.53 degrees wide, which softens the edge by only
+    // 0.0093 * base / sin(elevation) -- about 20 m for a base at 1.3 km and this afternoon's sun.
+    // So the outline is lobed and nearly SHARP: it is a line where the ground goes into shade,
+    // which is what makes the shadows of a cloud street read at all, and especially what makes them
+    // read as moving when the street drifts with the wind.
+    vec2 dir = q / max(len, 1.0e-3);
+    // Anchored on the cloud's own place, so a shadow keeps its shape as it travels rather than
+    // boiling as the ground slides under it, and taken round the unit circle at 1.35, which is
+    // roughly the eight lobes a base has.
+    float rag = vnoise(dir * 1.35 + uShadow[i].xy / 700.0);
+    float rr = uShadow[i].z * (0.72 + 0.46 * rag);
+    // Never softer than the pixel that has to draw it: 20 m of penumbra is a fact about the sun,
+    // and at sixty metres of ground behind a pixel a pixel cannot hold it -- asking one to is how
+    // a crisp edge turns into a beat that crawls along the far field.
+    float pen = max(20.0, px);
+    shade += uShadow[i].w * (1.0 - smoothstep(rr - pen, rr + pen, len));
   }
   shade = min(shade, 0.55);
   lit *= 1.0 - shade * 0.55;
