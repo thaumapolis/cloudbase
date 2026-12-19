@@ -484,9 +484,9 @@ function step(dt) {
   // marking keeps are the model's own memory, not a copy of it.
   if (!world.trailSaid && world.trail.n * TRAIL_EVERY >= TRAIL_SAY_METRES) {
     world.trailSaid = true;
-    say(`The amber specks are variometer readings written in the sky: the air was rising where they `
-      + `are, hardest where they are biggest. ${coarse ? 'Tap LOOK BACK' : 'Press B'} to look at them.`,
-      8);
+    say(`The amber marks are variometer readings written in the sky, and they join up into the line `
+      + `you flew: the air was rising wherever they are, hardest where they are biggest. `
+      + `${coarse ? 'Tap LOOK BACK' : 'Press B'} to look back at them.`, 8);
   }
   world.tapeClock += dt;
   if (world.tapeClock >= TAPE_DT) {
