@@ -63,7 +63,9 @@
       # somebody else's fire. There is no skip path: a layer that cannot run fails.
       tests = pkgs.runCommand "cloudbase-tests"
         {
-          nativeBuildInputs = [ pkgs.nodejs pkgs.typescript ];
+          nativeBuildInputs = [ pkgs.nodejs pkgs.typescript pkgs.jq ];
+          # `jq` because `tools/check.sh` reads the sky probe's JSON here as well as in the dev
+          # shell, and a phase that silently skipped for want of a tool would be the bug itself.
           src = pkgs.lib.fileset.toSource {
             root = ./.;
             fileset = pkgs.lib.fileset.unions [

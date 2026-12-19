@@ -109,6 +109,41 @@ done
 line3="$(node tools/corridor.mjs --day 3 --quiet 2>&1 || true)"
 echo "check: day 3 is scored by distance, and its line reads -- $line3"
 
+# --- how bare the sky actually is ---------------------------------------------------------------
+# `README.md` tells a reader that the long days are short of sky rather than of routing, and rests
+# that claim on how many of the 88 heat sources ever push a column up to the condensation level.
+# `tools/skyscan.mjs` was written to keep exactly that sentence honest and then wired to nothing, so
+# it went stale anyway: the figure it carried (22-27 of 88) is the best minute of a good first
+# quarter-hour, while an average minute of the working afternoon has 16 and the twenty-fifth has a
+# handful. The band below is wide on purpose -- it says "about a fifth of the sources reach height in
+# an average minute, and a bare sliver of the map reads a metre a second", which is the assertion the
+# difficulty is built on -- so doubling convection or moving the sun is a red build with the
+# measurement printed beside it, and a reworded README is not.
+if ! command -v jq >/dev/null; then
+  echo 'check: jq is not on PATH -- the sky probe reports JSON and this phase reads it' >&2
+  exit 1
+fi
+for day in 1 2 3; do
+  if ! skyjson="$(node tools/skyscan.mjs --day "$day" --quiet 2>&1)"; then
+    echo "check: the sky probe no longer runs for day $day:" >&2
+    printf '%s\n' "$skyjson" >&2
+    exit 1
+  fi
+  verdict="$(printf '%s' "$skyjson" | jq -r '
+    select(.standingMean >= 8 and .standingMean <= 26 and .share1At900 >= 0.5 and .share1At900 <= 5)
+    | "ok"')"
+  if [ "$verdict" != "ok" ]; then
+    echo "check: day $day's sky has left the regime the README's sparseness claim rests on:" >&2
+    printf '%s\n' "$skyjson" >&2
+    exit 1
+  fi
+  said="$(printf '%s' "$skyjson" | jq -r '
+    "\(.standingMean) of \(.sources) sources reach height in an " +
+    "average minute (peak \(.standingMax), trough \(.standingMin)); " +
+    "\(.share1At900)% of the map at 900 m reads +1 m/s"')"
+  echo "check: day $day's sky is as bare as the README says -- $said"
+done
+
 if [ "$browser" -eq 1 ]; then
   # Every one of these is a thing that has silently produced a green run that looked at
   # nothing: an empty PLAYWRIGHT_ENTRY is read as a module id, and a tests/golden directory
