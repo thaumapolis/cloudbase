@@ -24,7 +24,7 @@
  */
 import { BLIND_ENVELOPE, CLOUD_VIS, SOLID_FLOOR, SOLID_SPAN, solid } from './sky.js';
 import { MAP_SIZE, MAP_SAMPLES, FIELD, riverZ } from './terrain.js';
-import { perspective, lookAt, multiply } from './mats.js';
+import { NEAR, lookAt, multiply, perspective } from './mats.js';
 import { clamp } from './util.js';
 import { TRAIL_FLOATS, TRAIL_VERTS, trailPx } from './trail.js';
 import { BIRD_FLOOR, BIRD_FLOATS } from './birds.js';
@@ -1933,6 +1933,36 @@ function sectionLoop(thick, camber, tints) {
   return loop;
 }
 
+// Wing stations out the right half-span: the two chord ends, thickness over chord, the mean line's
+// camber, and the dihedral that lifts the tips. Taper and thickness fall off the way a real
+// root-to-tip does.
+//
+// `le` is the leading edge, which under +x forward is the *larger* of the two ends. They were
+// named the other way round and a slab could not show it: the deck's two-tone break has been
+// running 0.2 m forward of where an aileron hinge sits, and the winglet below has been sweeping
+// its tip forward instead of aft. A section shows both, so the names now say what is meant.
+//
+// Both this and the stabiliser start *inside* the hull, and that is load-bearing. The hull is
+// 0.305 m half-width at its widest and the wing used to begin at z = 0.34, which left a slot of
+// daylight along the join: seen from the chase camera the aircraft grew a notch under the wing
+// root, because there was nothing there to draw. A surface grows out of a fuselage; it does not
+// hover next to one. The first station is buried, so the visible wing starts where it always did
+// and the join is filled.
+/**
+ * One loft station of the mainplane, in the airframe: `z` outboard, `le` and `te` the chord ends
+ * (+x forward, so the leading edge is the larger one), `tc` thickness over chord, `cam` the mean
+ * line's peak rise over chord, `y` height. At module scope because `tools/framefit.mjs` measures the
+ * drawn wing across itself and has to stand at the same stations.
+ */
+export const WING_STATIONS = [
+  { z: 0.02, le: 0.66, te: -0.62, tc: 0.138, cam: 0.040, y: 0.30 },
+  { z: 0.34, le: 0.66, te: -0.62, tc: 0.138, cam: 0.040, y: 0.30 },
+  { z: 2.30, le: 0.56, te: -0.54, tc: 0.131, cam: 0.034, y: 0.37 },
+  { z: 4.70, le: 0.45, te: -0.44, tc: 0.117, cam: 0.026, y: 0.45 },
+  { z: 6.70, le: 0.33, te: -0.33, tc: 0.100, cam: 0.018, y: 0.52 },
+  { z: 7.50, le: 0.20, te: -0.20, tc: 0.070, cam: 0.010, y: 0.55 },
+];
+
 /**
  * A 15 m sailplane, in metres: +x forward, +y up, +z right wing.
  *
@@ -1942,7 +1972,7 @@ function sectionLoop(thick, camber, tints) {
  * the wrong way, and on a body this small against the sky a flipped face is a black bite out of the
  * silhouette.
  */
-function gliderMesh() {
+export function gliderMesh() {
   /** @type {number[]} */
   const pos = [];
   /** @type {number[]} */
@@ -2067,29 +2097,8 @@ function gliderMesh() {
     quad([a.x, a.lo, a.w], [b.x, b.lo, a.w], [b.x, b.hi, a.w], [a.x, a.hi, a.w], WHITE, [0, 0, 1]);
   }
 
-  // Wing stations out the right half-span: the two chord ends, thickness over chord, the mean line's
-  // camber, and the dihedral that lifts the tips. Taper and thickness fall off the way a real
-  // root-to-tip does.
-  //
-  // `le` is the leading edge, which under +x forward is the *larger* of the two ends. They were
-  // named the other way round and a slab could not show it: the deck's two-tone break has been
-  // running 0.2 m forward of where an aileron hinge sits, and the winglet below has been sweeping
-  // its tip forward instead of aft. A section shows both, so the names now say what is meant.
-  //
-  // Both this and the stabiliser start *inside* the hull, and that is load-bearing. The hull is
-  // 0.305 m half-width at its widest and the wing used to begin at z = 0.34, which left a slot of
-  // daylight along the join: seen from the chase camera the aircraft grew a notch under the wing
-  // root, because there was nothing there to draw. A surface grows out of a fuselage; it does not
-  // hover next to one. The first station is buried, so the visible wing starts where it always did
-  // and the join is filled.
-  const WING = [
-    { z: 0.02, le: 0.66, te: -0.62, tc: 0.138, cam: 0.040, y: 0.30 },
-    { z: 0.34, le: 0.66, te: -0.62, tc: 0.138, cam: 0.040, y: 0.30 },
-    { z: 2.30, le: 0.56, te: -0.54, tc: 0.131, cam: 0.034, y: 0.37 },
-    { z: 4.70, le: 0.45, te: -0.44, tc: 0.117, cam: 0.026, y: 0.45 },
-    { z: 6.70, le: 0.33, te: -0.33, tc: 0.100, cam: 0.018, y: 0.52 },
-    { z: 7.50, le: 0.20, te: -0.20, tc: 0.070, cam: 0.010, y: 0.55 },
-  ];
+  // The loft stations are `WING_STATIONS`, at module scope: `tools/framefit.mjs`
+  // measures the drawn wing across itself and has to use the same ones.
   const PLAIN = { deck: WHITE, aft: AILERON, belly: UNDERSIDE, edge: WHITE };
   for (const side of [-1, 1]) {
     const nav = side > 0 ? NAV : RED;
@@ -2097,14 +2106,14 @@ function gliderMesh() {
     // below gives: the wing's end is what a flattening view must not be allowed to eat, and in a
     // turn away from the chase eye it is the underside that faces it.
     const navTints = { deck: nav, aft: nav, belly: nav === RED ? RED : UNDERSIDE, edge: nav };
-    for (let i = 0; i < WING.length - 1; i += 1) {
-      const a = WING[i];
-      const b = WING[i + 1];
-      const tints = i === WING.length - 2 ? navTints : PLAIN;
+    for (let i = 0; i < WING_STATIONS.length - 1; i += 1) {
+      const a = WING_STATIONS[i];
+      const b = WING_STATIONS[i + 1];
+      const tints = i === WING_STATIONS.length - 2 ? navTints : PLAIN;
       loft(a, b, a.z * side, b.z * side,
         sectionLoop(a.tc, a.cam, tints), sectionLoop(b.tc, b.cam, tints));
     }
-    const tip = WING[WING.length - 1];
+    const tip = WING_STATIONS[WING_STATIONS.length - 1];
     capSection(sectionLoop(tip.tc, tip.cam, navTints), tip.le, tip.le - tip.te, tip.y,
       tip.z * side, side, nav);
     // Winglets, in the nav colour of the side they stand on.
@@ -2552,7 +2561,7 @@ export function createRenderer(canvas, heightmap) {
     const eye = v.cam.eye;
     const aspect = w / h;
     const fovy = v.cam.fovy;
-    perspective(proj, fovy, aspect, 12, 90000);
+    perspective(proj, fovy, aspect, NEAR, 90000);
     lookAt(view, eye, v.cam.center, v.cam.up);
     multiply(vp, proj, view);
 

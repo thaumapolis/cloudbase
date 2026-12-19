@@ -21,11 +21,14 @@
  * 0.45. Every one of them has to hold the whole aircraft with room for a bank, at the flight-path
  * angles the sailplane actually flies: a glide, level, and a climb.
  */
-import { perspective, lookAt, multiply } from '../src/mats.js';
-import { aimPoint, SPAN, WINGLET_TOP, WINGLET_Z, eyeOffset, framing } from '../src/cam.js';
+import { NEAR, perspective, lookAt, multiply } from '../src/mats.js';
+import { aimPoint, SPAN, eyeOffset, framing } from '../src/cam.js';
+import { WING_STATIONS, gliderMesh } from '../src/render.js';
+
+/** The airframe, once: it does not change, and every measure of it below is taken from these verts. */
+const MESH = gliderMesh();
 
 const DEG = Math.PI / 180;
-const NEAR = 12;
 const FAR = 90000;
 
 /**
@@ -39,7 +42,7 @@ const FAR = 90000;
  * @param {number} aspect @param {number} bankDeg @param {number} astern 0 for the chase eye, 1 for
  *   the look-back eye @param {number} gammaDeg flight-path angle, up positive
  */
-export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
+export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0, pxWidth = 1440) {
   const bank = bankDeg * DEG;
   const f = framing(aspect, bank);
   const gamma = gammaDeg * DEG;
@@ -92,11 +95,10 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   // notice -- span and reach are symmetric -- and only mattered to whoever read `graze` next.
   const right = project(SPAN / 2, 0);
   const left = project(-SPAN / 2, 0);
-  // The winglets' top corners. Rolled, the plate leans out across the picture and at a steep bank
-  // its corner is further from the middle than the tip lying in the wing's own plane, so a `reach`
-  // measured on the tips alone would call a frame that clips a winglet a good one.
-  const wRight = project(WINGLET_Z, WINGLET_TOP);
-  const wLeft = project(-WINGLET_Z, WINGLET_TOP);
+  // The winglets' top corners are not named here any more. Rolled, the plate leans out across the
+  // picture and at a steep bank a winglet corner is further from the middle than the tip lying in the
+  // wing's own plane, so a `reach` measured on the tips alone called a frame that clipped a winglet a
+  // good one; the vertex loop below walks the drawn airframe and cannot miss one.
   // How high the eye sits above the wing's own plane, in degrees, at whichever tip is seen most
   // edge-on. Positive is the sunlit top surface; near zero the whole wing is a hairline; negative
   // means the frame is under the wing looking up at the belly. Both tips lie in the plane and divide
@@ -163,29 +165,70 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   // the frame pivots on, so an eye that moves with the bank lifts the whole picture -- horizon, clouds,
   // fields -- by about a degree per half metre travelled. Fixed here, whatever the bank:
   // `tests/framing.test.mjs` holds the spread across a bank sweep to a hair.
-  // How much aircraft the frame actually gets, in the same units as `span` so the two divide.
+  // How much aircraft the frame actually gets.
   //
   // A sailplane is a plate 15 m across and 1.3 m front to back, so the frame's read is a question about
   // areas, not about the angle between two axes: the sunlit deck has to project enough pixels across,
-  // and the fuselage has to project something other than a blob. Both were measured the hard way -- the
-  // deck at 60 per cent of the semi-span covers 0.92 m there and 0.056 m of thickness, and the hull runs
-  // from x = -3.5 to x = 3.32 -- and they are what a banked wing either arrives as or fails to.
-  const S = SPAN * 0.3;
-  const cHalf = 0.46;
-  const t = 0.056;
-  const deckA = project(S, t, -cHalf);
-  const deckB = project(S, t, cHalf);
+  // and the hull has to project something other than a blob -- the hull runs from x = -3.5 to x = 3.32
+  // and the deck is measured across itself, both off `gliderMesh()` below. They were measured the hard
+  // way, off a 0.92 m slab standing in for a wing, and that slab is what let a rig paint the mainplane
+  // four and a half pixels across while every band here stayed green: a stand-in agrees with the shape
+  // it was drawn from and with nothing else.
   const across = (a, b) => Math.hypot(b.x - a.x, (b.y - a.y) / aspect);
   const ux = (right.x - left.x);
   const uy = (right.y - left.y) / aspect;
   const ul = Math.hypot(ux, uy) || 1;
-  // The deck's width measured square to the wing's own line in the picture, which is the only width a
-  // player sees: measured along any other direction it grows with the bank without telling you anything.
-  const band = Math.abs((deckB.x - deckA.x) * (uy / ul) - (deckB.y - deckA.y) / aspect * (ux / ul));
+  // Distance from the tip-to-tip line, in fractions of the frame's half-width: the width a player
+  // sees, because measured along any other direction it grows with the bank without saying anything.
+  const offLine = (p) => (ux * (p.y - left.y) / aspect - uy * (p.x - left.x)) / ul;
+  // The airframe, vertex by vertex, as the renderer is given it. This replaced a 0.92 m slab standing
+  // in for a wing, and the slab is why a rig that painted the mainplane five pixels across passed
+  // every band on this page: a box agrees with whatever shape it was drawn from, and with nothing
+  // else. From here the measures are of the mesh, so a thinner-drawn aircraft cannot pass.
+  const projectW = (wx, wy, wz) => {
+    const d = vp[3] * wx + vp[7] * wy + vp[11] * wz + vp[15];
+    return { x: (vp[0] * wx + vp[4] * wy + vp[8] * wz + vp[12]) / d,
+      y: (vp[1] * wx + vp[5] * wy + vp[9] * wz + vp[13]) / d };
+  };
+  // The station the wing is measured across: 30 per cent of the semi-span, where the chord is still
+  // the root's for practical purposes and the tip's taper has begun. It is a loft station, taken from
+  // the airframe's own table, because vertices only exist where the loft has one.
+  const BAR = WING_STATIONS.find((w) => w.z >= SPAN * 0.3 * 0.5) ?? WING_STATIONS[1];
+  let barLo = 0;
+  let barHi = 0;
+  let reach = 0;
+  let reachInner = 0;
+  let reachDown = 0;
+  let reachUp = 0;
+  let minDepth = Infinity;
+  for (let i = 0; i < MESH.pos.length; i += 3) {
+    const ax = MESH.pos[i];
+    const ay = MESH.pos[i + 1];
+    const az = MESH.pos[i + 2];
+    const wx = ax * fwd[0] + ay * u2[0] + az * r2[0];
+    const wy = ax * fwd[1] + ay * u2[1] + az * r2[1];
+    const wz = ax * fwd[2] + ay * u2[2] + az * r2[2];
+    const depth = ((wx - eye[0]) * dx + (wy - eye[1]) * dy + (wz - eye[2]) * dz) / fl;
+    if (depth < minDepth) minDepth = depth;
+    const p = projectW(wx, wy, wz);
+    const corner = Math.max(Math.abs(p.x), Math.abs(p.y));
+    if (corner > reach) reach = corner;
+    if (-p.y > reachDown) reachDown = -p.y;
+    if (p.y > reachUp) reachUp = p.y;
+    if (Math.abs(az) <= SPAN * 0.3 && corner > reachInner) reachInner = corner;
+    if (az > 0 && Math.abs(az - BAR.z) < 0.02) {
+      const q = offLine(p);
+      barLo = Math.min(barLo, q);
+      barHi = Math.max(barHi, q);
+    }
+  }
+  const bar = barHi - barLo;
   const body = across(project(0, 0.3, -3.5), project(0, 0.3, 3.32));
-  // As shares of the whole projected span, which is what a person compares them against: `span` above
-  // is a half-span, so the divide happens here once rather than at every reader.
-  const deckShare = band / (2 * span);
+  // The hull as a share of the whole projected span, which is what a person compares it against:
+  // `span` above is a half-span, so the divide happens here once rather than at every reader. The
+  // deck used to be reported the same way and it is the measure that failed the last five reports:
+  // a share of a frame is the same share on every screen, and `deckPx` below is the one that says
+  // whether a wing was drawn or a wire.
   const bodyShare = body / (2 * span);
   // `sideways` is the eye's offset along the ship's right, and it is now always zero: the ship's
   // heading is zero here, so nothing else contributes to the eye's z, and the eye is asked to stay on
@@ -200,8 +243,13 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   const yawErr = Math.atan2(expect[0] * seen[1] - expect[1] * seen[0],
     expect[0] * seen[0] + expect[1] * seen[1]);
   return { rig: f, centre, left, right, span, graze, line, lean, horizonY: (ha.y + hb.y) / 2,
-    reach: Math.max(tip(left), tip(right), tip(wRight), tip(wLeft)),
-    sideways: o.z, deckShare, bodyShare,
+    // Every vertex, not just the four named points: the fin, the tail and the winglets all belong to
+    // how much of the aircraft the frame holds. `reachInner` is the same measure over the inboard 60
+    // per cent of the span, which is what the framing still promises at a bank where the down wing
+    // has left. Up and down are read off the frame's own edges rather than off which wing they belong
+    // to, so the numbers say what gets clipped without needing to know which way the ship rolled.
+    reach, reachInner, reachDown, reachUp,
+    sideways: o.z, deckPx: bar * (pxWidth / 2), bodyShare, minDepth,
     // The direction the picture looks in. Everything outside the aircraft is placed by this and
     // nothing else, so two banks agreeing here is the statement that rolling cannot move the world;
     // `yawErr` says where the eye lies, which is a weaker claim -- an eye may move along the sight
@@ -242,7 +290,12 @@ const VIEWPORTS = [
 
 if (process.argv[1].endsWith('framefit.mjs')) {
   console.log('viewport              aspect  back   rise  sideways  centre x/y'
-    + '    tips x        span  reach  graze  horizon   line   deck%  body%  yaw err');
+    + '    tips x        span  reach  down   up  inner  graze  horizon   line  deck@1440'
+    + '  body%  near  yaw err');
+  // These rows are *shapes*, two of which no device holds (a 20:9 phone, a square window), so the one
+  // column that is measured in pixels rather than in fractions is quoted at a reference 1440 px wide
+  // frame. `tests/framing.test.mjs` carries real devices and re-measures it at each of their widths,
+  // which is where the 7 px floor is actually kept.
   // The whole control range at both ends, on the flight paths the days are flown at rather than the
   // trim table's, and both turn directions at 45 to show the turn law is symmetric -- the fixed berth
   // it replaces read a left bank and a right bank as two different pictures. The look-back rows are
@@ -258,11 +311,14 @@ if (process.argv[1].endsWith('framefit.mjs')) {
         + `${r.rig.back.toFixed(1).padStart(5)} ${r.rig.rise.toFixed(1).padStart(6)} `
         + `${r.sideways.toFixed(1).padStart(9)}  `
         + `${n(r.centre.x)}${n(r.centre.y)}  ${n(r.left.x)}${n(r.right.x)}  `
-        + `span ${r.span.toFixed(3)} reach ${r.reach.toFixed(3)}`
+        + ` span ${r.span.toFixed(3)} reach ${r.reach.toFixed(3)}`
+        + ` down ${r.reachDown.toFixed(2)} up ${r.reachUp.toFixed(2)}`
+        + ` inner ${r.reachInner.toFixed(2)}`
         + ` graze ${r.graze.toFixed(1).padStart(5)} horizon ${r.horizonY.toFixed(4)}`
         + ` line ${r.line.toFixed(1).padStart(5)}`
-        + `  ${(100 * r.deckShare).toFixed(1).padStart(5)}%`
+        + `  ${r.deckPx.toFixed(1).padStart(7)}`
         + `  ${(100 * r.bodyShare).toFixed(1).padStart(5)}%`
+        + `  ${r.minDepth.toFixed(1).padStart(4)}`
         + `  ${r.yawErr.toFixed(2).padStart(6)}`);
     }
   }

@@ -6,6 +6,13 @@
  * is the argument for keeping it to one screen.
  */
 
+/**
+ * How close geometry may come to the eye before it is cut away. This is the camera's real minimum
+ * distance to anything it has to show whole, so the chase rig -- which comes in with the roll -- is
+ * measured against it in `tests/framing.test.mjs` rather than against a number of its own.
+ */
+export const NEAR = 12;
+
 export function identity() {
   return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 }

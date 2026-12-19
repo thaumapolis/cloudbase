@@ -11,7 +11,8 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BACK_MIN, SPAN_SHARE, TANX_MIN, eyeOffset, framing, SPAN, TIP } from '../src/cam.js';
+import { SPAN_SHARE, TANX_MIN, eyeOffset, framing, SPAN, TIP } from '../src/cam.js';
+import { NEAR } from '../src/mats.js';
 import { GLIDER, Glider, MAX_BANK } from '../src/glider.js';
 import { frameFit } from '../tools/framefit.mjs';
 import { buildDay } from '../tools/day.mjs';
@@ -40,25 +41,33 @@ import { heightAt } from '../src/terrain.js';
     + ' frame on the shape of screen that needs it most');
 }
 
+// The shape of the frame, and how many CSS pixels wide it is. The third number is there because the
+// aircraft is painted in pixels: the deck's share of the wingspan is the same 1.9 per cent on every
+// screen in this list, and on a phone held sideways it is 8 of them. Since `BACK_LEVEL` is the one
+// distance the rig solves for, the same rig hands a 390 px phone and a 3440 px monitor exactly the
+// same *fraction* of a picture and very different pictures, so every legibility band below is stated
+// in CSS pixels -- a reference-density unit, so it tracks the angle the frame subtends rather than
+// the panel's device pixel ratio.
 const VIEWPORTS = [
-  ['phone upright 390x844', 390 / 844],
-  ['phone upright 412x915', 412 / 915],
-  ['tablet upright 800x1280', 800 / 1280],
-  ['square 700x700', 1],
-  ['laptop 1440x900', 1440 / 900],
-  ['monitor 1920x1080', 16 / 9],
-  ['phone sideways 844x390', 844 / 390],
-  ['ultrawide 3440x1440', 21 / 9],
+  ['phone upright 390x844', 390 / 844, 390],
+  ['phone upright 412x915', 412 / 915, 412],
+  ['tablet upright 800x1280', 800 / 1280, 800],
+  ['square 700x700', 1, 700],
+  ['laptop 1440x900', 1440 / 900, 1440],
+  ['monitor 1920x1080', 16 / 9, 1920],
+  ['phone sideways 844x390', 844 / 390, 844],
+  ['ultrawide 3440x1440', 21 / 9, 3440],
 ];
+// The bank the controls stop at, in degrees, and the bank a thermal is circled at. Two bands below
+// are keyed to them, so they are named rather than written into the middle of an expression.
+const STOP_DEG = MAX_BANK * 180 / Math.PI;
+const THERMAL_DEG = 40;
 const BANKS = [0, 25, -45, 60];
 const DEG = Math.PI / 180;
 
-for (const [name, aspect] of VIEWPORTS) {
+for (const [name, aspect, px] of VIEWPORTS) {
   for (const bank of BANKS) {
-    const f = frameFit(aspect, bank);
-    assert.ok(f.reach <= 0.98,
-      `${name} at ${bank} degrees of bank: a wingtip sits at ${f.reach.toFixed(3)} of the`
-      + ' half-width, so the wing is leaving the frame');
+    const f = frameFit(aspect, bank, 0, 0, px);
     // Measured across these viewports and banks: the centre sits no further out than 0.54, the
     // furthest wingtip no further than 0.85, and the span never falls below 0.15 of the frame
     // width. Each band is the design budget with the room the lag needs, not a number that merely
@@ -68,17 +77,27 @@ for (const [name, aspect] of VIEWPORTS) {
     assert.ok(fromCentre <= 0.62,
       `${name} at ${bank} degrees of bank: the ship sits ${fromCentre.toFixed(3)} of the way`
       + ' from the centre of the frame to its edge, which is not where it belongs');
-    // Level, the aircraft is held to the budget the rig was solved against. Banked, the wing stands
-    // up toward the top and bottom corners -- which is how the bank is read -- so it may spend the
-    // margin the budget left, but not all of it.
-    const limit = bank === 0 ? 0.9 : 0.95;
-    assert.ok(f.reach <= limit,
-      `${name} at ${bank} degrees of bank: a wingtip reaches ${f.reach.toFixed(3)} of the way to`
-      + ` the frame edge, and ${limit} is the most it is allowed`);
+    // Level, the aircraft is held to the budget the rig was solved against. Rolled, the wing stands
+    // up toward the top and bottom corners -- which is how the bank is read -- so it spends the
+    // margin the budget left. Past the bank a thermal is circled at, the down wing is allowed to
+    // touch the bottom edge, because a wing running off the frame still reads as that wing while a
+    // whole wing drawn four pixels across reads as a horizon. Measured worst on this loop: 0.63 of
+    // the way to the edge at 25 degrees, 0.86 at -45, and 0.98 at the 60 the controls cannot reach.
+    const limit = Math.abs(bank) <= THERMAL_DEG ? 0.9 : 1.05;
+    assert.ok(Math.max(f.reach, f.reachDown) <= limit,
+      `${name} at ${bank} degrees of bank: the airframe reaches ${f.reach.toFixed(3)} across and`
+      + ` ${f.reachDown.toFixed(3)} down, of the way to the frame edge, and ${limit} is the most it`
+      + ' is allowed');
     // The wing is the instrument: bank is read off it, so it has to occupy real pixels.
     assert.ok(f.span >= 0.14,
       `${name} at ${bank} degrees of bank: a wingspan ${f.span.toFixed(3)} of the frame width is`
       + ' too small to read the bank from');
+    // ... and real pixels, not a share of one. Measured across these eight shapes and four banks at
+    // the level flight path, the least the mainplane projects across itself is 8.2 px, on a phone
+    // held sideways, and it never falls below 8 anywhere in this loop.
+    assert.ok(f.deckPx >= 8,
+      `${name} at ${bank} degrees of bank: on a ${px} px wide frame the deck is drawn`
+      + ` ${f.deckPx.toFixed(1)} px across itself, which is a line rather than a wing`);
   }
 }
 
@@ -138,6 +157,21 @@ const FULL_FACE_DEG = 10;
 // reads as a wing and 4.2 does not. Where the controls stop -- 57.3 degrees, `MAX_BANK` -- the eye at
 // `RISE_OF_BACK` 0.30 delivers 8.9 degrees on a monitor and 10.2 on a phone held upright.
 const THIN_WING_DEG = 6.2;
+// The same claim the two above make about angles, made about pixels, and it is the one that matters:
+// an angle is a property of where the eye sits and a pixel is a property of what gets painted. At
+// 2026-12-19 every angle band on this page held for a rig whose banked mainplane measured 4.5 CSS px
+// across itself on a phone held sideways (`tools/framefit.mjs`, `deckPx`), which is the width of the
+// antialiasing on the silhouette and the reason the aircraft arrived on screen as two white bars --
+// the stabiliser being about as wide as the wing -- and a straight white bar whose angle is the bank
+// is the one line in the picture that turns with the stick.
+//
+// 7 px is today's measurement (7.2) with the last digit dropped. 0.95 is today's parity (0.98): the
+// least a rolled deck may project, as a fraction of the same ship level on the same flight path in
+// the same frame. Re-measured with `BACK_OF_BANK` put back to the retired law's 1.5, the same sweep
+// reports 4.5 px and a parity of 0.59 -- so both floors are refusals of a rig that was measured in
+// degrees and not of the shape of this one.
+const DECK_PX = 7;
+const DECK_PARITY = 0.95;
 // The flight paths the game is actually flown at, from the instrument pilot's own days rather than
 // from the trim table: 10,739 samples across days 1 and 2 put the median glide at -1.4 degrees (a
 // 41.8:1 sailplane cannot do much else), the fifth percentile at -7 and -10, the steepest tenth of
@@ -157,11 +191,14 @@ for (let bank = -65; bank <= 65; bank += 5) {
 }
 SWEEP.push(MAX_BANK * 180 / Math.PI);
 const CAMERAS = [['chase', 0], ['look-back', 1]];
-// The narrowest aircraft the sweep finds, anywhere, and the narrowest in the steep half of the range:
-// reported at the end so the bands above are always read against today's measurement rather than
-// against whoever last edited them.
-let worstDeck = 1;
+// The narrowest aircraft the sweep finds, anywhere; the narrowest as a fraction of its own level
+// frame, which is the parity the pull-in law exists to hold; and the widest, all three reported at
+// the end so the bands above are always read against today's measurement rather than against
+// whoever last edited them.
+let worstDeck = Infinity;
 let worstDeckAt = '';
+let worstParity = Infinity;
+let worstParityAt = '';
 let worstBody = 1;
 let worstBodyAt = '';
 let worstPitch = 0;
@@ -172,23 +209,31 @@ let worstPitchAt = '';
 // did not, and anything outside the aircraft is placed by the sight line alone.
 let worstSwing = 0;
 let worstSwingAt = '';
-for (const [name, aspect] of VIEWPORTS) {
+for (const [name, aspect, px] of VIEWPORTS) {
   for (const gamma of GAMMAS) {
     for (const [which, astern] of CAMERAS) {
       const levelSight = frameFit(aspect, 0, astern, gamma).sight;
+      // The same frame, level, at the same eye height: what the deck of the aircraft in the picture
+      // below could be drawing if it were not rolled. A bank costs pixels twice -- once to the
+      // cosine of the dihedral, once to the rig's distance -- and this is where the second is taken
+      // back, so the ratio is the promise `BACK_OF_BANK` is worth anything on.
+      const levelDeck = frameFit(aspect, 0, astern, gamma, px).deckPx;
       for (const bank of SWEEP) {
         const rig = framing(aspect, bank * DEG);
         const eye = eyeOffset(rig, bank * DEG, gamma * DEG, 0, astern * Math.PI);
-        const f = frameFit(aspect, bank, astern, gamma);
+        const f = frameFit(aspect, bank, astern, gamma, px);
         assert.ok(Math.abs(f.graze - eye.graze * 180 / Math.PI) < 0.02,
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees:`
           + ` the camera's law reports ${eye.graze.toFixed(3)} degrees and the projected mesh says`
           + ` ${f.graze.toFixed(3)}, so the frame is not the geometry the camera was solved against`);
         // The face, measured through the bank a thermal is circled at rather than only at the ends of
         // the range the last two laws guarded. A standing eye buys this with `RISE_OF_BACK` and nothing
-        // else, and the curve is smooth and known -- worst face angle across all seven viewport shapes,
-        // both cameras and the five flight paths, in degrees of bank: 14.7 level, 13.5 at 20, 12.3 at
-        // 30, 10.8 at 40, 9.9 at 45, 8.9 at 50, 7.9 at 55, and 7.5 at the 57.3 the controls stop at. So
+        // else, and the curve is smooth and known -- worst face angle across all eight viewport
+        // shapes, both cameras and the five flight paths, in degrees of bank: 14.7 level, 13.5 at 20,
+        // 12.2 at 30, 10.5 at 40, 9.6 at 45, 8.7 at 50, 7.7 at 55, and 7.2 at the 57.3 the controls
+        // stop at. The rig pulling the eye in changes this by two tenths of a degree, which is the
+        // point: the angle is a property of where the eye sits above the wing's plane, and the rig
+        // scales that about the ship. So
         // the full-face bar holds to 40 degrees everywhere, and past it the wing is still a wing out to
         // the stop, with the study's 6.2 as the line it may not cross. Buying the last two degrees back
         // would mean a taller eye, and at `RISE_OF_BACK` 0.36 the down wingtip is already at 0.988 of
@@ -237,9 +282,15 @@ for (const [name, aspect] of VIEWPORTS) {
         // opens from 1.4 per cent of the span level to 3.5 per cent at full bank, and the hull from 10.6
         // to 27.6. The floors are those measurements with the last digit dropped, because an edit that
         // takes the flank back off the fuselage is the defect, whatever the grazing angle says.
-        if (f.deckShare < worstDeck) {
-          worstDeck = f.deckShare;
-          worstDeckAt = `${name} ${which}, ${bank.toFixed(0)} degrees of bank`;
+        if (f.deckPx < worstDeck) {
+          worstDeck = f.deckPx;
+          worstDeckAt = `${name} ${which}, ${bank.toFixed(0)} degrees of bank, flight path`
+            + ` ${gamma} degrees`;
+        }
+        if (within && f.deckPx / levelDeck < worstParity) {
+          worstParity = f.deckPx / levelDeck;
+          worstParityAt = `${name} ${which}, ${bank.toFixed(0)} degrees of bank, flight path`
+            + ` ${gamma} degrees, ${levelDeck.toFixed(1)} px level`;
         }
         if (f.bodyShare < worstBody) {
           worstBody = f.bodyShare;
@@ -252,17 +303,31 @@ for (const [name, aspect] of VIEWPORTS) {
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
           + ` hull projects ${(100 * f.bodyShare).toFixed(1)} per cent of the span, which is less body`
           + ' than the frame is supposed to give the player');
-        // The deck, split where the standing eye stops having a face for it. Worst inside the envelope:
-        // 1.26 per cent at 40 degrees of bank on a phone held sideways, and 0.95 at 55 on an ultrawide,
-        // both along a -13 degree flight path. The law this replaces got 3.0 to 3.5 per cent at steep
-        // bank by putting the eye 14 m to the side -- which is the trade that was made and is now
-        // unmade, deliberately, because 2 per cent of deck was bought with the sky swinging 28 degrees
-        // past the window. What pays it back is the shape and the shading of the wing, not the rig.
-        const deckFloor = Math.abs(bank) <= 40 ? 0.011 : 0.008;
-        assert.ok(!within || f.deckShare >= deckFloor,
+        // The deck, in pixels. The band above this one, in per cent of the span, was true for the
+        // rig that painted the mainplane 4.5 px across on a phone held sideways, because a share of a
+        // frame is the same share on every screen and the aircraft shrinks with the screen: the deck
+        // was 1.3 per cent of the span on a 390 px phone and on a 3440 px monitor alike, and only one
+        // of those was a wing. Worst across the envelope today: 7.2 px, on a phone sideways, looking
+        // back, at 20 degrees of bank and a +7 degree climb -- the dip where the dihedral has cost
+        // the face and the eye has not yet been pulled in for it. The retired law measured 4.5 px in
+        // the same frame at the stop, which is the number this floor was written to refuse.
+        assert.ok(!within || f.deckPx >= DECK_PX,
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
-          + ` deck projects ${(100 * f.deckShare).toFixed(1)} per cent of the span, below the`
-          + ` ${(100 * deckFloor).toFixed(1)} per cent the framing holds at that bank`);
+          + ` deck is drawn ${f.deckPx.toFixed(1)} px across itself on a ${px} px frame, below the`
+          + ` ${DECK_PX} px the framing holds at that bank`);
+        // And measured against itself: the same ship, level, on the same flight path, in the same
+        // frame. That is what anyone looking for the bank is comparing it to. Worst 0.98 -- 10.4 px
+        // against 10.6, at 22 degrees of bank on a phone held upright -- which says the deck holds
+        // its pixels through the roll, which is what `bankIn` spends the metres to buy. The law this
+        // replaces measures 0.59 at the stop: 6.2 px against the same 10.6. The parity, not the
+        // angle, is what answered the reports of a sky that tilts with the aircraft.
+        assert.ok(!within || f.deckPx / levelDeck >= DECK_PARITY,
+          `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
+          + ` deck projects ${f.deckPx.toFixed(1)} px where the same ship level projects`
+          + ` ${levelDeck.toFixed(1)}, so the rolled aircraft is drawn`
+          + ` ${(100 * (1 - f.deckPx / levelDeck)).toFixed(0)} per cent thinner than the one a`
+          + ' player'
+          + ' compares it against');
         // The wing's line is read as bank, and a line is not an arrow: the picture cannot tell a wing at
         // 95 degrees from one at -85. Measured worst 82.6 degrees, on the look-back camera at the stick's
         // own limit, so the frame reports the right turn direction for the whole envelope the model has.
@@ -281,9 +346,9 @@ for (const [name, aspect] of VIEWPORTS) {
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
           + ` eye lies ${f.yawErr.toFixed(2)} degrees off the ship's own bearing, so rolling the aircraft`
           + ' turns the picture with it and the sky moves');
-        // And the sight line itself. The eye is allowed to travel along it -- that is how the wing's
-        // line across the picture is shortened at steep bank (`leanOut` in `src/cam.js`) -- because a
-        // camera that looks the same way paints the same sky, whatever distance it sits at.
+        // And the sight line itself. The eye is allowed to travel along it -- that is how `bankIn`
+        // brings the airframe nearer with the roll -- because a camera that looks the same way paints
+        // the same sky, whatever distance it sits at.
         const dot = Math.min(1, f.sight[0] * levelSight[0] + f.sight[1] * levelSight[1]
           + f.sight[2] * levelSight[2]);
         const swing = Math.acos(dot) * 180 / Math.PI;
@@ -292,16 +357,42 @@ for (const [name, aspect] of VIEWPORTS) {
           worstSwingAt = `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path`
             + ` ${gamma} degrees`;
         }
-        // The wingtip stays in the picture, which is what `RISE_OF_BACK` is now rationed by: the taller
-        // eye that buys the face angle also throws the down wing outward. Worst inside the envelope is
-        // 0.86 of the way to the edge (a look-back frame at the stop); at 0.36 it was 0.988. Past the
-        // bank the controls hold the margin relaxes to "still on frame", because an attitude nobody can
-        // fly is not a promise anybody keeps.
-        assert.ok(f.reach <= (within ? 0.95 : 1.0),
+        // What the frame keeps. Bringing the eye in spends the room at the bottom of the picture:
+        // the down wing is the part that goes past the edge, and it is the part the framing no longer
+        // promises. Three bands, from the tightest claim outward --
+        //   - up to the bank a thermal is circled at, the whole airframe is held where the span
+        //     budget says the aircraft belongs: 0.9 of the way to the nearest edge, measured at every
+        //     vertex, so the fin and the winglets are in the claim and not just the tips;
+        //   - at any bank the controls can hold, the inboard 60 per cent of the span stays well in:
+        //     0.85 measured worst 0.76, so the hull and the wing roots -- the part that carries the
+        //     outline a player recognises -- are never the part that leaves;
+        //   - and nothing is ever much past an edge at all: 5 per cent inside the envelope, 10
+        //     outside it, where the sweep keeps visiting attitudes the controls will not hold so the
+        //     law is seen to stop rather than run away. Measured worst 1.02 inside, on the down tip
+        //     at the stop looking back on a square frame, and 1.07 at the 65 degrees beyond it.
+        // Up is reported separately because the aircraft is never near the top edge -- 0.21 worst --
+        // and an assertion that can only fail downward is not a guard.
+        assert.ok(!within || f.reachInner <= 0.85,
+          `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
+          + ` inboard 60 per cent of the span reaches ${f.reachInner.toFixed(3)} of the way to the`
+          + ' frame edge, so the part of the aircraft that carries its outline is leaving the picture');
+        assert.ok(!within || Math.abs(bank) > THERMAL_DEG || f.reach <= 0.9,
+          `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
+          + ` airframe reaches ${f.reach.toFixed(3)} of the way to the frame edge inside the bank a`
+          + ' thermal is flown at, where the whole ship belongs in the picture');
+        assert.ok(Math.max(f.reach, f.reachDown, f.reachUp) <= (within ? 1.05 : 1.1),
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: a`
-          + ` wingtip reaches ${f.reach.toFixed(3)} of the way to the frame edge${within ? ', and'
-            : ' -- it is off it, and'}`
-          + ' buying the face angle with a taller eye must not be what pushes it out');
+          + ` point on the airframe is ${Math.max(f.reach, f.reachDown, f.reachUp).toFixed(3)} of the`
+          + ' way to the frame edge, which is more than the framing is allowed to buy with the room'
+          + ' at the bottom of the picture');
+        // The eye may not come inside the near plane, which is what stops `BACK_OF_BANK` going
+        // further than 0.8: measured worst 14.8 m at 50 degrees of bank looking back along a -13
+        // degree climb, against the renderer's own 12 m. Two metres of margin is the band, because
+        // the fin is the next thing to go and it is the last thing a player can turn the ship with.
+        assert.ok(f.minDepth >= NEAR + 2,
+          `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
+          + ` nearest point of the airframe is ${f.minDepth.toFixed(1)} m out, and the renderer cuts`
+          + ` geometry nearer than ${NEAR} m, so the rig is eating the ship`);
         // The fifth: which way the frame leans, read off the horizon this basis would paint rather
         // than off the basis. The frame does not roll, because a roll tips the horizon and the wing
         // by the same amount -- it buys no bank and spends the one reference the picture carries.
@@ -526,9 +617,12 @@ for (const [, aspect] of VIEWPORTS) {
   const f = framing(aspect, 0);
   const fit = frameFit(aspect, 0);
   assert.ok(fit.reach <= TIP + 0.12, `the frame spends more than its ${TIP} budget on the aircraft`);
-  assert.ok(f.back >= BACK_MIN,
-    `rig out of range at aspect ${aspect}: back ${f.back.toFixed(1)} m, below the ${BACK_MIN} m the`
-    + ' eye is never allowed to come');
+  // There used to be a floor on this number -- `back` was never allowed under 24 m -- and it was
+  // dropped on 2026-12-19, because a distance is not something a player sees and it was buying a
+  // promise about a line across the picture that turned out not to be the promise anybody needed.
+  // What replaced it is measured off the mesh at every bank in the sweep above: the nearest point of
+  // the airframe stays outside the renderer's near plane, which is the thing a distance floor was
+  // standing in for and is the fin rather than anything on the line of sight.
   // And no frame gets an aircraft so large it is leaving the picture: the span is bought with distance,
   // and the budget is the band. A portrait phone pays the whole of `SPAN_SHARE x TIP` -- 0.611 today --
   // and gets no margin left for a bank, which is why the tip assertion above sweeps bank separately.
@@ -550,9 +644,11 @@ console.log(`framing: ${VIEWPORTS.length} viewports x ${BANKS.length} banks hold
     ? 'nowhere edge-on' : 'edge-on'}, never lose the deck to the other side of it, and keep the painted`
   + ` horizon within ${horizonWorst.toExponential(1)} of a half-height (worst ${horizonWorstAt}),`
   + ` turning the eye no more than ${worstStep.toFixed(2)} m per degree of bank (${stepAt});`
-  + `; the same bank reads within ${worstPitch.toFixed(1)} degrees across the flown speed range`
-  + ` (${worstPitchAt}), the narrowest aircraft on the sweep is ${(100 * worstDeck).toFixed(1)} per cent of deck`
-  + ` (${worstDeckAt}) and ${(100 * worstBody).toFixed(1)} per cent of hull (${worstBodyAt})`);
+  + ` the same bank reads within ${worstPitch.toFixed(1)} degrees across the flown speed range`
+  + ` (${worstPitchAt}), the narrowest aircraft on the sweep is drawn ${worstDeck.toFixed(1)} px of`
+  + ` deck (${worstDeckAt}) -- no thinner than ${(100 * worstParity).toFixed(0)} per cent of the same`
+  + ` ship level (${worstParityAt}) -- and ${(100 * worstBody).toFixed(1)} per cent of hull`
+  + ` (${worstBodyAt})`);
 
 // --- one key held for eight seconds has to stay inside the picture -----------------------------
 //

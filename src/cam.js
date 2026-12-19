@@ -111,8 +111,14 @@ export const HORIZON_FRAC = 0.0801;
  * price of keeping the subject in shot; the wing is still never a hairline.
  */
 export const FOLLOW_DIVE = -15 * DEG;
-/** The closest the eye is allowed to get, however wide the frame. */
-export const BACK_MIN = 24;
+/**
+ * The eye's distance from the ship in level flight, metres, on a frame wide enough that the span
+ * budget below does not bind it.
+ *
+ * Not a floor: the roll brings the eye inside it (`BACK_OF_BANK`). What the eye may never do is put
+ * the airframe through the near plane, which `tests/framing.test.mjs` now measures off the mesh.
+ */
+export const BACK_LEVEL = 24;
 /** The far wingtip may reach this fraction of the half-width; the rest is margin. */
 export const TIP = 0.86;
 /** Of that, the share spent on the span rather than left as margin. */
@@ -332,42 +338,50 @@ export function wingView(o, bank, gamma, heading) {
 }
 
 /**
- * How much further back the eye goes with the ship rolled all the way over, as a multiple of the
- * distance the viewport's span budget asks for.
+ * How much closer the eye comes with the ship rolled all the way over, as a multiple of the
+ * distance the viewport's span budget asks for. The inverse of the law this replaces.
  *
- * An eye that follows from directly astern keeps the whole 15 m of wing inside the image plane at
- * *every* roll: banking turns the wing about the line of sight rather than turning it away from the
- * line of sight, so it does not foreshorten -- it rotates. Measured on the painted frame at 49
- * degrees, that is a white line 550 px long across a 1440 px picture, running up out of the ground
- * past the land's edge into the sky, and it is the only long line in the frame that moves with the
- * stick. Which is what five operator reports of "the sky tilts with the aircraft" have been looking
- * at: the frame does not roll and the painted horizon rides 0 px across the bank sweep -- checked
- * again today on a frozen day and on a flown one, at matched heading, flight path, height and place
- * -- so the thing that leans is the player's own wing, and a bright line crossing the horizon at a
- * lean reads as a line the world owns.
+ * That law pulled the eye back, to shorten the banked wing's line across the picture, and it was
+ * measured in degrees and in fractions of a frame while an aircraft is painted in pixels. On the
+ * projected mesh -- `deckPx` in `tools/framefit.mjs`, the mainplane across itself at 30 per cent of
+ * the semi-span -- it drew the deck 18.4 px wide in level flight on a 1440 px laptop frame and 11.3
+ * at the stop, and 4.5 px at the stop on a phone held sideways. Four and a half pixels is under the
+ * width at which a taper, a hinge line or two different paints can be seen at all, so the aircraft
+ * arrived as two identical white bars -- the stabiliser about as wide as the wing -- and a straight
+ * white bar whose angle is the bank is the one line in the picture that turns with the stick. That is
+ * what the reports of a sky that tilts with the aircraft have been reading as a horizon. Shortening
+ * the bar cannot answer them: a shorter bar is the same bar, fainter.
  *
- * Distance is the one number that shortens that line without moving the world. Scaling `back`,
- * `rise` and `aimRise` together scales the whole rig about the ship, and the line of sight is
- * `back` times a vector in which `back` cancels -- so the sight direction, and with it the horizon,
- * the cloud field and the ship's own place in the picture, are identical at every bank. What moves
- * is the ship's size, and the parallax of near things: the eye travels 12 m between level flight and
- * the stop, which is 0.8 degrees of the ground directly below it (12 px) and under 2 px for a cloud
- * at 8 km. The sky, having no range, does not move at all.
+ * The face a wing presents falls as the cosine of the bank -- the eye meets the deck at 15.6 degrees
+ * in level flight on that laptop frame and 7.3 at the stop, and the angles are what the rig leaves
+ * alone, since it scales about the ship -- so the only way to hold the pixels is to spend the
+ * metres. This is the same lever the old law pulled and it is as free as that one was: `back`,
+ * `rise` and `aimRise` scale together, so the sight direction is untouched and the sky still cannot
+ * move. At 0.8 the deck measures 21.0 px at the stop against 18.4 in level flight, and the worst
+ * anywhere in the envelope is 7.2 px on a phone held sideways, which is where the framing keeps its
+ * floor. Parity against the same ship level is 0.98 where the retired law sat at 0.59, and that
+ * parity -- not any angle -- is what `tests/framing.test.mjs` now holds.
  *
- * It is eased rather than always on because a static pull-back to `BACK_MIN` 36 was painted on
- * 2026-12-19 and rejected: level flight, where the game is mostly flown, lost its aircraft. Under
- * this law a level wingtip is at the same pixel it has always been and only a thermal turn pays.
+ * The cost is room at the bottom of the frame, because a nearer eye throws the down wing down as
+ * well as big: at the stop, looking back along a -13 degree climb, its tip is two per cent past the
+ * bottom edge on a square frame. Accepted, and the reason the framing measures the whole airframe,
+ * the inboard 60 per cent of the span and the two vertical edges apart. A wing running off the frame
+ * cannot be mistaken for a horizon; a whole wing drawn four pixels wide can.
+ *
+ * Eased rather than always on, because level flight is where the game is mostly flown and its
+ * framing already reads.
  */
-export const BACK_OF_BANK = 1.5;
-/** The bank at which the eye starts to ease back, and the bank at which it has gone the whole way.
+export const BACK_OF_BANK = 0.8;
+/** The bank at which the eye starts to come in, and the bank at which it has gone the whole
+ *  way.
  *  Twenty degrees is a gentle circle, where the wing still reads across the picture rather than
  *  along it; fifty is past the bank a thermal is flown at. */
 export const BANK_FROM = 20 * DEG;
 export const BANK_TO = 50 * DEG;
 
-/** The eye's reach at this roll, as a multiple: smooth in the bank, so nothing about the frame
+/** The eye's distance at this roll, as a multiple: smooth in the bank, so nothing about the frame
  *  turns on at an angle. @param {number} bank radians @returns {number} */
-export function leanOut(bank) {
+export function bankIn(bank) {
   const t = clamp((Math.abs(bank) - BANK_FROM) / (BANK_TO - BANK_FROM), 0, 1);
   return 1 + (BACK_OF_BANK - 1) * t * t * (3 - 2 * t);
 }
@@ -377,7 +391,7 @@ export function leanOut(bank) {
  * `aspect` wide and a ship rolled `bank` radians.
  *
  * One number is solved for and one is chosen. `back` comes out of the span budget at the top of this
- * file, eased out by the roll (`leanOut`); `rise` is the composition (`RISE_OF_BACK`) scaled to the
+ * file, eased in by the roll (`bankIn`); `rise` is the composition (`RISE_OF_BACK`) scaled to the
  * field, and it is also the eye's clearance from the wing's plane. The lean and the aim are both
  * consequences of those two and nothing else -- and because all three scale together, they change
  * the size of the ship in the picture and not the direction the picture looks in.
@@ -396,7 +410,7 @@ export function framing(aspect, bank) {
   const fovy = 2 * Math.atan(tanY);
   const tanX = tanY * wide;
   const spanTan = SPAN_SHARE * TIP * tanX;
-  const back = clamp(SPAN / (2 * spanTan), BACK_MIN, BACK_MIN / 0.05) * leanOut(bank);
+  const back = clamp(SPAN / (2 * spanTan), BACK_LEVEL, BACK_LEVEL / 0.05) * bankIn(bank);
   // How far the ship sits under the horizon is a fraction of a picture whose height is a different
   // number of degrees on a phone than on a monitor, so the eye rides higher with the field -- on a
   // portrait phone, 15 per cent higher, in exchange for the ship staying exactly where it was.
