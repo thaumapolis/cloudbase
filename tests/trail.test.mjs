@@ -16,11 +16,18 @@
  */
 import assert from 'node:assert/strict';
 import {
-  TRAIL_EVERY, TRAIL_FLOATS, TRAIL_LIFT, TRAIL_SECONDS, TRAIL_STRONG, TRAIL_VERTS, Trail,
+  TRAIL_CAPACITY, TRAIL_EVERY, TRAIL_FLOATS, TRAIL_LIFT, TRAIL_SECONDS, TRAIL_STRONG,
+  TRAIL_VERTS, Trail,
   trailPx, trailStrength,
 } from '../src/trail.js';
 
-/** A straight flight along +x at 45 m/s, calling `sample` every `dt`. */
+/**
+ * A straight flight along +x at 45 m/s, calling `sample` every `dt`.
+ *
+ * The endpoints are inclusive on purpose. Stopping one step short made the two rates fly different
+ * distances -- 30 s at 60 Hz reached 1349.25 m and at 4 Hz only 1338.75 m -- so the frame-rate check
+ * below was comparing two kilometres against nineteen-eighty-five and could fail on the rounding.
+ */
 /**
  * @param {Trail} trail @param {number} seconds @param {number} dt @param {number} w
  * @param {number} [time] @returns {number} the model time reached
@@ -28,7 +35,7 @@ import {
 function fly(trail, seconds, dt, w, time = 0) {
   const steps = Math.round(seconds / dt);
   const v = 45;
-  for (let i = 0; i < steps; i += 1) {
+  for (let i = 0; i <= steps; i += 1) {
     const t = time + i * dt;
     trail.sample({ x: v * t, alt: 900, z: 0, agl: 800 }, w, t);
   }
@@ -71,8 +78,10 @@ assert.equal(TRAIL_LIFT, 0.02);
 
 const straight = new Trail();
 fly(straight, 10, 1 / 60, 1);
-// 10 s at 45 m/s is 450 m of track, and a sample every 22 m of it.
-assert.equal(straight.n, Math.floor(450 / TRAIL_EVERY), 'a straight leg records its distance');
+// 10 s at 45 m/s is 450 m of track. The leg's own first reading is recorded where it starts and the
+// rest follow every `TRAIL_EVERY` metres, so the count is the leg's length and nothing to do with how
+// many frames it took to fly it.
+assert.equal(straight.n, 1 + Math.floor(450 / TRAIL_EVERY), 'a straight leg records its distance');
 
 // Same kilometre, different frame rate: the memory is a property of the air crossed.
 const at60 = new Trail();
@@ -121,10 +130,12 @@ assert.equal(clock.n, 0, 'track older than the memory is still on screen');
 assert.equal(clock.held, 0);
 assert.ok(before > 0);
 
-// A sample is dropped every 22 m, so 200 s at 45 m/s cannot exceed the ring's 3.5 km of track.
+// A sample is dropped every `TRAIL_EVERY` m, so ten minutes at 45 m/s is 27 km of track and the ring
+// can only ever hold what it says it holds.
 const ring = new Trail();
 fly(ring, 600, 1 / 60, 1);
-assert.equal(ring.n, 160, `${ring.n} samples outlive the 3.5 km the ring holds`);
+assert.equal(ring.n, TRAIL_CAPACITY,
+  `${ring.n} samples outlive the ${TRAIL_CAPACITY * TRAIL_EVERY} m the ring holds`);
 
 // --- what gets drawn -----------------------------------------------------------------------
 

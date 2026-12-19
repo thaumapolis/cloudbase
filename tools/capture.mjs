@@ -199,7 +199,7 @@ const EDGE_WALK_SECONDS = 600;
  * the memory ever held was +0.74 m/s and on day 3 +0.78, so on those days the marking has nothing
  * to say except *marginal* -- and the colour law has a range precisely because +0.2 and +2.3 are
  * different decisions. Day 2 puts the pilot in a -39 deg turn at +2.19 m/s 747 s out, with +2.29
- * m/s still warm in the memory and all 160 samples of track on screen, the oldest of them a minute
+ * m/s still warm in the memory and the whole of it on screen, the oldest sample a minute
  * and more of drift away from where it was read.
  *
  * Fifteen minutes is that with room for the day to breathe. A walk that came up empty prints as a
@@ -793,11 +793,12 @@ for (const pose of selected) {
       }
       cb.step(0, true);
       // And the camera comes round to look at the memory. It has to: the record is astern and a chase
-      // camera looks forward, and with the rig where it normally sits these same 160 samples of lift
-      // painted 18 pixels of a 1440 x 900 frame. `settle` is the rig arriving, on the model's clock.
+      // camera looks forward. Measured on this very flight by emptying the memory and shooting again
+      // -- 2,403 pixels of a 1440 x 900 frame with the rig where it normally sits, 25,053 with it
+      // turned. `settle` is the rig arriving, on the model's clock.
       cb.look(true);
       cb.settle(3);
-      // What the marking is allowed to be made of. It *records* every 22 m of track and filters
+      // What the marking is allowed to be made of. It *records* every `TRAIL_EVERY` metres of track
       // when it draws -- it has to, because a memory that joined two cores 3 km apart into one line
       // across the country would be a picture of nothing -- so the claim to test is not "every
       // reading is lift" but "exactly the lift readings are drawn, and no ink comes from sink".

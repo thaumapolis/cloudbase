@@ -27,7 +27,7 @@ import { clamp, rng, wrapAngle } from './util.js';
 import { aimPoint, SPAN, eyeOffset, framing, levelUp, wingView } from './cam.js';
 import { TREND, Trace, Trend } from './trend.js';
 import { Tone, toneHz } from './tone.js';
-import { Trail, trailStrength } from './trail.js';
+import { TRAIL_EVERY, Trail, trailStrength } from './trail.js';
 
 const SIM_DT = 1 / 60;
 /**
@@ -69,9 +69,15 @@ let darkWarned = false;
  * at one device pixel per sample is exactly the fuzzy line whose shape the whole cue depends on. */
 const TAPE_SECONDS = 60;
 const TAPE_DT = 0.25;
-/** Samples of marked track before the marking is worth a sentence: eight at 22 m is about the point
- * at which the specks stop looking like one stray thing in the sky and start looking like a record. */
-const TRAIL_SAY_SAMPLES = 8;
+/**
+ * Metres of marked track before the marking is worth a sentence: about the point at which the marks
+ * stop looking like one stray thing in the sky and start looking like a record.
+ *
+ * In track rather than in samples, so that re-spacing the marking cannot silently move when the
+ * sentence arrives -- the old number was eight samples, which only meant what it says while a sample
+ * happened to be 22 m apart.
+ */
+const TRAIL_SAY_METRES = 176;
 const TAPE_DSF = 2;
 
 /** `14:07`. The afternoon's own face, so the compression is at least legible. */
@@ -305,7 +311,8 @@ const cam = {
  * the same rig flown the other way. What changes is what the frame contains -- the ship on the near
  * side of the picture and the air it has already flown running away into the depth of it. The control
  * exists because of a measurement: the memory is astern and a chase camera looks forward, so without
- * a way round, 160 samples of remembered lift painted 18 pixels of a 1440 x 900 frame.
+ * a way round the whole of it paints 2,403 pixels of a 1440 x 900 frame where the same air, camera
+ * turned, paints 25,053.
  */
 /** @param {import('./glider.js').Glider} g @returns {number[]} */
 function camAnchor(g) {
@@ -475,7 +482,7 @@ function step(dt) {
   // not (it rides the wind, because the air it marks does). Said once an afternoon, and only once
   // there is enough of it on screen to look like a record rather than a smudge. The minutes the
   // marking keeps are the model's own memory, not a copy of it.
-  if (!world.trailSaid && world.trail.n >= TRAIL_SAY_SAMPLES) {
+  if (!world.trailSaid && world.trail.n * TRAIL_EVERY >= TRAIL_SAY_METRES) {
     world.trailSaid = true;
     say(`The amber specks are variometer readings written in the sky: the air was rising where they `
       + `are, hardest where they are biggest. ${coarse ? 'Tap LOOK BACK' : 'Press B'} to look at them.`,

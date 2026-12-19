@@ -30,13 +30,29 @@
  * exact at any step size and a paused world keeps its motes exactly where they were.
  */
 
-/** Meters of track between recorded samples. */
-export const TRAIL_EVERY = 22;
+/**
+ * Meters of track between recorded samples.
+ *
+ * This is the marking's line spacing, and it is what the mark looks like: at 22 m a mote 200 m away
+ * sits about 6 deg from its neighbour, which at a 60 deg field of view is a tenth of the picture --
+ * dots a hand's width apart, which the eye reads as confetti rather than as a track. At 8 m the run
+ * of them reads as a line with a shape, and the shape is the whole point of looking back.
+ *
+ * It is not a finer measurement. The variometer is still read wherever the sample lands, and a
+ * stretch of sink still earns no ink at all, so the gaps that carry the news stay exactly as they were.
+ */
+export const TRAIL_EVERY = 8;
 /** Seconds a sample stays on screen: long enough to fly back to, short enough that the last
  * half-hour's mistakes do not lie over this half-hour's decisions. */
 export const TRAIL_SECONDS = 150;
-/** Samples held. 160 x 22 m is 3.5 km of track, more than a day's useful memory. */
-const CAPACITY = 160;
+/**
+ * Samples held. 440 x 8 m is the same 3.5 km of track the marking has always held -- more than a
+ * day's useful memory, and the same reach at the new line spacing.
+ *
+ * Exported because the test that asks whether the memory stops at its stated reach has to ask about
+ * the capacity, not about a count copied out of this file.
+ */
+export const TRAIL_CAPACITY = 440;
 /** m/s at which a mote appears at all: the trend's deadband, so "a mote started" and "the window
  * improved" are one threshold said two ways rather than two different claims. */
 export const TRAIL_LIFT = 0.02;
@@ -82,8 +98,9 @@ const STRIDE = 5;
  * square quad off with it, which is what lets a mote read as a mark of air rather than as a pixel of
  * the user interface. It is sent per vertex rather than computed from `gl_PointCoord` because
  * headless Chromium -- the browser every golden frame here is judged on -- draws a point sprite one
- * pixel wide however big `gl_PointSize` asks for it: 160 motes painted 22 pixels of a 1440 x 900
- * frame, in a view aimed straight down them. Quads are what the flock is made of and quads arrive.
+ * pixel wide however big `gl_PointSize` asks for it, which in a view aimed straight down the memory
+ * leaves one pixel per sample and no marking anyone can read. Quads are what the flock is made of,
+ * and quads arrive.
  */
 export const TRAIL_FLOATS = 9;
 const VSTRIDE = TRAIL_FLOATS;
@@ -96,7 +113,7 @@ const PER_MOTE = 6;
  * draws nothing at all while its own vertex count reports hundreds, which is a confusing way to lose
  * a frame.
  */
-export const TRAIL_VERTS = CAPACITY * PER_MOTE * VSTRIDE;
+export const TRAIL_VERTS = TRAIL_CAPACITY * PER_MOTE * VSTRIDE;
 
 /**
  * @param {number} x0 @param {number} x1 @param {number} v @returns {number}
@@ -167,7 +184,7 @@ export function trailPx(shortSidePx, ratio) {
 export class Trail {
   constructor() {
     /** Recorded samples, oldest first, `STRIDE` floats each. */
-    this.buf = new Float32Array(CAPACITY * STRIDE);
+    this.buf = new Float32Array(TRAIL_CAPACITY * STRIDE);
     /** @type {number} how many of those slots hold a sample */
     this.n = 0;
     /** Meters flown since the last sample was dropped. */
@@ -206,21 +223,59 @@ export class Trail {
    */
   sample(g, w, time) {
     if (g.agl < 15) return;
-    if (this.moved) this.acc += Math.hypot(g.x - this.px, g.alt - this.py, g.z - this.pz);
+    const dx = g.x - this.px;
+    const dy = g.alt - this.py;
+    const dz = g.z - this.pz;
+    const leg = this.moved ? Math.hypot(dx, dy, dz) : 0;
     this.px = g.x;
     this.py = g.alt;
     this.pz = g.z;
-    this.moved = true;
-    if (this.n > 0 && this.acc < TRAIL_EVERY) return;
-    this.acc = 0;
-    if (this.n === CAPACITY) {
+    if (!this.moved) {
+      // The leg's first reading is recorded where the leg starts. There is no track behind it to
+      // space anything against, and a memory that began 22 m into a day would lose the takeoff.
+      this.moved = true;
+      this.keep(g.x, g.alt, g.z, w, time);
+      this.acc = 0;
+      return;
+    }
+    this.acc += leg;
+    // Pay out everything the leg owes, at the places it owes them.
+    //
+    // This used to drop at most one sample per call, at the position the panel was read. That is
+    // where the frame-rate promise came from -- and it was not true: a sample can only be left where
+    // a reading was taken, so once a call travels further than `TRAIL_EVERY` the memory thins to one
+    // mote per call however the distance is counted. The app's own clamp lets a frame run 0.25 s and
+    // the day lets it fly at `GLIDER.vne`, which is 16 m -- well past any spacing the marking could
+    // want -- and the harness steps by half a second and by a whole one.
+    //
+    // `acc` is held below `TRAIL_EVERY` after every call, so the first sample owed lies inside the
+    // leg just flown and so does every one after it: `back` is the part of the leg still to run, and
+    // walking it back puts the sample on the track instead of at the far end of it. A slow frame now
+    // leaves several motes at once, spaced as the fast one spaced them, and the mote sits where the
+    // air was actually read rather than up to a frame downstream of it.
+    while (this.acc >= TRAIL_EVERY) {
+      this.acc -= TRAIL_EVERY;
+      const back = leg === 0 ? 0 : this.acc / leg;
+      this.keep(g.x - dx * back, g.alt - dy * back, g.z - dz * back, w, time);
+    }
+  }
+
+  /**
+   * One sample into the ring, evicting the oldest once the memory is full.
+   *
+   * @param {number} x @param {number} y @param {number} z where the reading was taken, metres
+   * @param {number} w the reading @param {number} time the model's clock
+   * @returns {void}
+   */
+  keep(x, y, z, w, time) {
+    if (this.n === TRAIL_CAPACITY) {
       this.buf.copyWithin(0, STRIDE);
       this.n -= 1;
     }
     const o = this.n * STRIDE;
-    this.buf[o] = g.x;
-    this.buf[o + 1] = g.alt;
-    this.buf[o + 2] = g.z;
+    this.buf[o] = x;
+    this.buf[o + 1] = y;
+    this.buf[o + 2] = z;
     this.buf[o + 3] = w;
     this.buf[o + 4] = time;
     this.n += 1;

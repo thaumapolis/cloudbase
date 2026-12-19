@@ -1659,7 +1659,7 @@ void main() {
   // contrast away, in the same order as everything else in the frame.
   // The square is sanded to a disc on the corner the vertex carried: a square of amber is the shape a
   // hash makes, and this mark has to read as air rather than as a pixel of the user interface.
-  float disc = smoothstep(1.0, 0.35, length(vCorner));
+  float disc = smoothstep(1.0, 0.12, length(vCorner));
   if (disc <= 0.0) discard;
   vec3 col = mix(vTint.rgb, uFogGround, vFog);
   float a = vTint.a * (1.0 - 0.85 * vFog) * disc;
