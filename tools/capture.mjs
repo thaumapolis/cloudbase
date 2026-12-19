@@ -1106,7 +1106,7 @@ for (const pose of selected) {
       }
       return { n: best.n, core: best.core, alt: best.knotAlt, clear: best.clear, range: best.range,
         open: best.open, shipAgl: g.agl, p, flown, vz: g.wAir, verts: cb.info().birdVerts };
-    }, [pose.knot, pose.knotMin ?? 12, framing(pose.width / pose.height), KNOT_BAND,
+    }, [pose.knot, pose.knotMin ?? 12, framing(pose.width / pose.height, 0), KNOT_BAND,
       AFTERNOON_SECONDS, KNOT_CORE]);
   }
 

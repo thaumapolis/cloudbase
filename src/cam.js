@@ -332,19 +332,62 @@ export function wingView(o, bank, gamma, heading) {
 }
 
 /**
+ * How much further back the eye goes with the ship rolled all the way over, as a multiple of the
+ * distance the viewport's span budget asks for.
+ *
+ * An eye that follows from directly astern keeps the whole 15 m of wing inside the image plane at
+ * *every* roll: banking turns the wing about the line of sight rather than turning it away from the
+ * line of sight, so it does not foreshorten -- it rotates. Measured on the painted frame at 49
+ * degrees, that is a white line 550 px long across a 1440 px picture, running up out of the ground
+ * past the land's edge into the sky, and it is the only long line in the frame that moves with the
+ * stick. Which is what five operator reports of "the sky tilts with the aircraft" have been looking
+ * at: the frame does not roll and the painted horizon rides 0 px across the bank sweep -- checked
+ * again today on a frozen day and on a flown one, at matched heading, flight path, height and place
+ * -- so the thing that leans is the player's own wing, and a bright line crossing the horizon at a
+ * lean reads as a line the world owns.
+ *
+ * Distance is the one number that shortens that line without moving the world. Scaling `back`,
+ * `rise` and `aimRise` together scales the whole rig about the ship, and the line of sight is
+ * `back` times a vector in which `back` cancels -- so the sight direction, and with it the horizon,
+ * the cloud field and the ship's own place in the picture, are identical at every bank. What moves
+ * is the ship's size, and the parallax of near things: the eye travels 12 m between level flight and
+ * the stop, which is 0.8 degrees of the ground directly below it (12 px) and under 2 px for a cloud
+ * at 8 km. The sky, having no range, does not move at all.
+ *
+ * It is eased rather than always on because a static pull-back to `BACK_MIN` 36 was painted on
+ * 2026-12-19 and rejected: level flight, where the game is mostly flown, lost its aircraft. Under
+ * this law a level wingtip is at the same pixel it has always been and only a thermal turn pays.
+ */
+export const BACK_OF_BANK = 1.5;
+/** The bank at which the eye starts to ease back, and the bank at which it has gone the whole way.
+ *  Twenty degrees is a gentle circle, where the wing still reads across the picture rather than
+ *  along it; fifty is past the bank a thermal is flown at. */
+export const BANK_FROM = 20 * DEG;
+export const BANK_TO = 50 * DEG;
+
+/** The eye's reach at this roll, as a multiple: smooth in the bank, so nothing about the frame
+ *  turns on at an angle. @param {number} bank radians @returns {number} */
+export function leanOut(bank) {
+  const t = clamp((Math.abs(bank) - BANK_FROM) / (BANK_TO - BANK_FROM), 0, 1);
+  return 1 + (BACK_OF_BANK - 1) * t * t * (3 - 2 * t);
+}
+
+/**
  * The eye's offset from the ship, and the height of the point the frame aims at, for a viewport
- * `aspect` wide.
+ * `aspect` wide and a ship rolled `bank` radians.
  *
  * One number is solved for and one is chosen. `back` comes out of the span budget at the top of this
- * file; `rise` is the composition (`RISE_OF_BACK`) scaled to the field, and it is also the eye's
- * clearance from the wing's plane, which the turn law holds there at every bank. The lean and the aim
- * are both consequences of those two and nothing else.
+ * file, eased out by the roll (`leanOut`); `rise` is the composition (`RISE_OF_BACK`) scaled to the
+ * field, and it is also the eye's clearance from the wing's plane. The lean and the aim are both
+ * consequences of those two and nothing else -- and because all three scale together, they change
+ * the size of the ship in the picture and not the direction the picture looks in.
  */
 /**
  * @param {number} aspect
+ * @param {number} bank radians, the ship's own roll
  * @returns {{back: number, rise: number, fovy: number, aimRise: number}}
  */
-export function framing(aspect) {
+export function framing(aspect, bank) {
   const wide = Math.max(aspect, 0.05);
   // The vertical field opens only as far as it has to, to keep the horizontal sweep above
   // TANX_MIN; every frame already wide enough for it keeps the base field untouched.
@@ -353,7 +396,7 @@ export function framing(aspect) {
   const fovy = 2 * Math.atan(tanY);
   const tanX = tanY * wide;
   const spanTan = SPAN_SHARE * TIP * tanX;
-  const back = clamp(SPAN / (2 * spanTan), BACK_MIN, BACK_MIN / 0.05);
+  const back = clamp(SPAN / (2 * spanTan), BACK_MIN, BACK_MIN / 0.05) * leanOut(bank);
   // How far the ship sits under the horizon is a fraction of a picture whose height is a different
   // number of degrees on a phone than on a monitor, so the eye rides higher with the field -- on a
   // portrait phone, 15 per cent higher, in exchange for the ship staying exactly where it was.

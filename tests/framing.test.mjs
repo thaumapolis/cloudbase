@@ -166,11 +166,18 @@ let worstBody = 1;
 let worstBodyAt = '';
 let worstPitch = 0;
 let worstPitchAt = '';
+// How far the picture's own direction swings between a level ship and a rolled one. This is the
+// promise the "the sky tilts with the plane" reports are held against, and it is the strongest form
+// of them: the bearing the eye lies in can be right while the sight line still points somewhere it
+// did not, and anything outside the aircraft is placed by the sight line alone.
+let worstSwing = 0;
+let worstSwingAt = '';
 for (const [name, aspect] of VIEWPORTS) {
   for (const gamma of GAMMAS) {
     for (const [which, astern] of CAMERAS) {
+      const levelSight = frameFit(aspect, 0, astern, gamma).sight;
       for (const bank of SWEEP) {
-        const rig = framing(aspect);
+        const rig = framing(aspect, bank * DEG);
         const eye = eyeOffset(rig, bank * DEG, gamma * DEG, 0, astern * Math.PI);
         const f = frameFit(aspect, bank, astern, gamma);
         assert.ok(Math.abs(f.graze - eye.graze * 180 / Math.PI) < 0.02,
@@ -274,6 +281,17 @@ for (const [name, aspect] of VIEWPORTS) {
           `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path ${gamma} degrees: the`
           + ` eye lies ${f.yawErr.toFixed(2)} degrees off the ship's own bearing, so rolling the aircraft`
           + ' turns the picture with it and the sky moves');
+        // And the sight line itself. The eye is allowed to travel along it -- that is how the wing's
+        // line across the picture is shortened at steep bank (`leanOut` in `src/cam.js`) -- because a
+        // camera that looks the same way paints the same sky, whatever distance it sits at.
+        const dot = Math.min(1, f.sight[0] * levelSight[0] + f.sight[1] * levelSight[1]
+          + f.sight[2] * levelSight[2]);
+        const swing = Math.acos(dot) * 180 / Math.PI;
+        if (swing > worstSwing) {
+          worstSwing = swing;
+          worstSwingAt = `${name} ${which} at ${bank.toFixed(1)} degrees of bank, flight path`
+            + ` ${gamma} degrees`;
+        }
         // The wingtip stays in the picture, which is what `RISE_OF_BACK` is now rationed by: the taller
         // eye that buys the face angle also throws the down wing outward. Worst inside the envelope is
         // 0.86 of the way to the edge (a look-back frame at the stop); at 0.36 it was 0.988. Past the
@@ -417,12 +435,15 @@ let crossedAt = '';
 for (const [name, aspect] of VIEWPORTS) {
   for (const gamma of GAMMAS) {
     for (const [which, astern] of CAMERAS) {
-      const rig = framing(aspect);
-      let prev = eyeOffset(rig, -MAX_BANK, gamma * DEG, 0, astern * Math.PI);
+      // The reach is solved per roll now, so every attitude is asked of the rig the frame would
+      // actually be flown with at it -- one rig for the whole sweep would grade a camera nobody has.
+      const rigAt = (b) => framing(aspect, b);
+      let prev = eyeOffset(rigAt(-MAX_BANK), -MAX_BANK, gamma * DEG, 0, astern * Math.PI);
       let run = 0;
-      const face = eyeOffset(rig, 0, gamma * DEG, 0, astern * Math.PI).graze;
+      const face = eyeOffset(rigAt(0), 0, gamma * DEG, 0, astern * Math.PI).graze;
       for (let b = -MAX_BANK + DEG; b <= MAX_BANK + 1e-9; b += DEG) {
-        if (Math.sign(eyeOffset(rig, b, gamma * DEG, 0, astern * Math.PI).graze) !== Math.sign(face)) {
+        if (Math.sign(eyeOffset(rigAt(b), b, gamma * DEG, 0, astern * Math.PI).graze)
+          !== Math.sign(face)) {
           crossings += 1;
           if (crossedAt === '') {
             crossedAt = `${name} ${which}, flight path ${gamma} degrees, at `
@@ -432,7 +453,7 @@ for (const [name, aspect] of VIEWPORTS) {
         }
       }
       for (let bank = -MAX_BANK + DEG; bank <= MAX_BANK + 1e-9; bank += DEG) {
-        if (Math.abs(eyeOffset(rig, bank, gamma * DEG, 0, astern * Math.PI).graze) < 3 * DEG) {
+        if (Math.abs(eyeOffset(rigAt(bank), bank, gamma * DEG, 0, astern * Math.PI).graze) < 3 * DEG) {
           run += 1;
           if (run > widest) {
             widest = run;
@@ -442,7 +463,7 @@ for (const [name, aspect] of VIEWPORTS) {
         } else {
           run = 0;
         }
-        const eye = eyeOffset(rig, bank, gamma * DEG, 0, astern * Math.PI);
+        const eye = eyeOffset(rigAt(bank), bank, gamma * DEG, 0, astern * Math.PI);
         const step = Math.hypot(eye.x - prev.x, eye.y - prev.y, eye.z - prev.z);
         if (stepAt === '' || step > worstStep) {
           worstStep = step;
@@ -475,6 +496,13 @@ assert.ok(crossings === 0,
 assert.ok(worstStep <= 1.5,
   `the berth moves ${worstStep.toFixed(2)} m for one degree of bank (${stepAt}), which is faster than`
   + ' the eye can be chased after: the camera would read as a jump rather than a move');
+// The invariant those reports were about, stated on the thing they can be seen in: the frame looks in
+// one direction, and rolling the ship is not allowed to change it. A bank that swung the sight line by
+// 28.6 degrees -- the law retired on 2026-12-18 -- slides the whole compass past the window, and every
+// other magnitude this file holds stayed inside its band while it happened.
+assert.ok(worstSwing <= 0.01,
+  `rolling the ship swings the line of sight by ${worstSwing.toExponential(1)} degrees`
+  + ` (${worstSwingAt}): the world outside the aircraft is being turned with the roll`);
 
 // Level flight: the framing is meant to hold the ship at the same place in the picture whatever
 // the viewport is. That invariance is the whole point of solving the rig instead of choosing it.
@@ -495,7 +523,7 @@ assert.ok(Math.max(...ys) - Math.min(...ys) < 0.05,
 // The budget is what the rig actually spends: the far tip may not exceed what the frame allows,
 // and the span has to be the share it was promised wherever the frame is wide enough to pay it.
 for (const [, aspect] of VIEWPORTS) {
-  const f = framing(aspect);
+  const f = framing(aspect, 0);
   const fit = frameFit(aspect, 0);
   assert.ok(fit.reach <= TIP + 0.12, `the frame spends more than its ${TIP} budget on the aircraft`);
   assert.ok(f.back >= BACK_MIN,

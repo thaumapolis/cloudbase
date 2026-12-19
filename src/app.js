@@ -304,7 +304,7 @@ const cam = {
 };
 
 /**
- * The eye's berth for the current smoothed heading, to the left so the sun lights the flank.
+ * The eye's berth for the current smoothed heading, astern of the ship and above its flight path.
  *
  * `astern` turns the berth through half a circle about the ship, and that is the whole of the
  * look-back view: the framing math is untouched, because an eye ahead of a ship looking back at it is
@@ -316,14 +316,17 @@ const cam = {
  */
 /** @param {import('./glider.js').Glider} g @returns {number[]} */
 function camAnchor(g) {
-  const rig = framing(cam.aspect);
+  const rig = framing(cam.aspect, g.bank);
   // Turning the berth through half a circle is the whole of the look-back view, and it is the only
-  // thing about the rig that the camera's own state changes. The bank changes nothing at all: the eye
-  // sits on the flight path and above it whatever the roll, which is what keeps both the painted
-  // horizon and the whole world outside the aircraft where the player left them. Two laws that
-  // answered the roll with the eye are on file -- the one that climbed took 156 px of sky up a 900 px
-  // frame for one degree of right bank, and the one that stepped sideways swung the compass 28.6
-  // degrees across a full bank -- and `src/cam.js` carries the arithmetic for both. The flight path is
+  // thing about the rig that the camera's own state changes. The roll moves the eye along the line of
+  // sight and across nothing: `framing` scales `back`, `rise` and the aim height together, so the rig
+  // grows about the ship, the sight direction is identical at every bank, and the painted horizon and
+  // the whole world outside the aircraft stay exactly where the player left them -- while the ship
+  // itself takes up less of the frame, which is what shortens a banked wing's line across the sky.
+  // Two laws that answered the roll by moving the eye *across* the sight line are on file -- the one
+  // that climbed took 156 px of sky up a 900 px frame for one degree of right bank, and the one that
+  // stepped sideways swung the compass 28.6 degrees across a full bank -- and `src/cam.js` carries the
+  // arithmetic for both. The flight path is
   // smoothed here because the frame is meant to ride it. Both the anchor and `camView`'s aim read the
   // same `cam.gamma`, or the line of sight would pitch twice as hard as the eye.
   const o = eyeOffset(rig, g.bank, cam.gamma, g.heading, cam.psi + cam.astern * Math.PI);
@@ -402,7 +405,7 @@ function camStep(dt) {
 /** @returns {{eye: Vec3, center: Vec3, up: Vec3, fovy: number}} */
 function camView() {
   const g = need(world.glider, 'flight');
-  const rig = framing(cam.aspect);
+  const rig = framing(cam.aspect, g.bank);
   // Above the ship rather than down the flight line, for one reason: the eye turns into the turn
   // (`eyeOffset` in `cam.js`), and aiming where the ship is makes that turn a yaw of the world rather
   // than a slide of the aircraft across its own picture. The eye is still on the flight-path leg, so

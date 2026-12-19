@@ -238,6 +238,6 @@ export function pilotBook({ aspect, tick, sky }) {
   // NDC across -> radians off the nose, for the viewport this page is opened at. `cloudFrame()`
   // reports a cloud's screen position, and the only way to turn that into a bearing is the frame's
   // own half-width in tangent units, which is `framing()`'s business and not something to re-derive.
-  halfTan: Math.tan(framing(aspect).fovy / 2) * aspect,
+  halfTan: Math.tan(framing(aspect, 0).fovy / 2) * aspect,
   };
 }

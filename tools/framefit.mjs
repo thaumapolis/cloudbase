@@ -40,8 +40,8 @@ const FAR = 90000;
  *   the look-back eye @param {number} gammaDeg flight-path angle, up positive
  */
 export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
-  const f = framing(aspect);
   const bank = bankDeg * DEG;
+  const f = framing(aspect, bank);
   const gamma = gammaDeg * DEG;
   // The berth exactly as `camAnchor` in `src/app.js` builds it, look-back included, and the same
   // lift the wing law asks for. The ship is at the origin and its heading is zero, which costs
@@ -202,6 +202,11 @@ export function frameFit(aspect, bankDeg = 0, astern = 0, gammaDeg = 0) {
   return { rig: f, centre, left, right, span, graze, line, lean, horizonY: (ha.y + hb.y) / 2,
     reach: Math.max(tip(left), tip(right), tip(wRight), tip(wLeft)),
     sideways: o.z, deckShare, bodyShare,
+    // The direction the picture looks in. Everything outside the aircraft is placed by this and
+    // nothing else, so two banks agreeing here is the statement that rolling cannot move the world;
+    // `yawErr` says where the eye lies, which is a weaker claim -- an eye may move along the sight
+    // line all it likes and the sky will not notice.
+    sight: [dx / fl, dy / fl, dz / fl],
     yawErr: yawErr * 180 / Math.PI };
 }
 

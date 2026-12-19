@@ -259,7 +259,7 @@ let beatFrames = 0;
   assert.ok(b !== undefined, 'nothing is airborne, so there is no mark to measure');
   for (const o of inkFlock.birds) o.grounded = o !== b;
   const out = new Float32Array(inkFlock.floats);
-  const px1 = 450 / Math.tan(framing(1440 / 900).fovy / 2);
+  const px1 = 450 / Math.tan(framing(1440 / 900, 0).fovy / 2);
   const floorPx = 900 * BIRD_FLOOR;
   /** @param {number} range @returns {{ink: number, span: number}} */
   const at = (range) => {
