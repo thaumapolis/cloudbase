@@ -11,9 +11,17 @@
  * sky -- nothing is composited and nothing is cut, and every claim the golden frames make about
  * the camera holds here too.
  *
- *   node tools/capture-card.mjs                     # the default pose
- *   CARD_SECONDS=20 node tools/capture-card.mjs     # look further into the day
- *   CARD_STICK=0.3,0 CARD_SECONDS=16 node tools/capture-card.mjs
+ *   node tools/capture-card.mjs                       # the default pose
+ *   CARD_SECONDS=300 node tools/capture-card.mjs      # later in the afternoon
+ *   CARD_STICK=0.3,0 CARD_SECONDS=160 node tools/capture-card.mjs
+ *
+ * The default is 140 s into the day rather than the first seconds of the launch. At 24 s the ship
+ * is still over the airfield, and the mown oval -- which is doing its job, and has had four builds
+ * spent on it -- fills the lower third of a 2:1 card, where a reader who has never seen the game
+ * reads it as a film lying on the land. Two minutes twenty in, the frame is the game: three cumuli
+ * with their dark bases, the land out to the haze line, the ship between the clouds, and a little
+ * ice crystal high away in the top right. Chosen by looking at 45, 70, 100 and 140 s side by side
+ * at the 1162 px the front page renders a card at.
  *
  * Re-run it whenever the sky or the ground changes, or the wall keeps showing the old one:
  * `make_thumbs.py` reads this file, it does not build it.
@@ -31,7 +39,7 @@ const SHOT = path.resolve(ROOT, process.env.CARD_OUT ?? 'docs/card.png');
 // browser is given is a downscale of this rather than an upscale of something smaller.
 const WIDTH = 1440;
 const HEIGHT = WIDTH / 2;
-const seconds = Number(process.env.CARD_SECONDS ?? '24');
+const seconds = Number(process.env.CARD_SECONDS ?? '140');
 if (!Number.isFinite(seconds)) {
   throw new TypeError(`CARD_SECONDS is not a number of seconds: ${process.env.CARD_SECONDS}`);
 }
