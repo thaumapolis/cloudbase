@@ -21,6 +21,14 @@
  *
  * The frames are the answer; the numbers are the index into them.
  *
+ * What turned the reports into a picture was neither of those numbers, and `--strips` is the tool
+ * that was missing. It crops a band round the land's edge out of every frame and stretches it three
+ * times vertically, which turns a few pixels of drift into something an eye cannot miss -- and what
+ * it showed, at six headings from one frozen aircraft, was that the land ended in an *arc* while the
+ * horizon plane stayed level. A dome is invisible to a lean, because its slope at the crown is
+ * nothing, so `tilt` read a fraction of a degree throughout and the answer to the reports was "the
+ * frame is level" for four reports running.
+ *
  * `--axis bank` asks the other half of the question, and the half the second report was about: as the
  * ship rolls, does anything that belongs to the world ride up or down the picture with it? There the
  * day stops flying -- the roll is set on the ship and only the chase rig is advanced, with `settle` --
@@ -34,6 +42,7 @@
 import path from 'node:path';
 import { MAX_BANK } from '../src/glider.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { landEdge } from './golden.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import process from 'node:process';
 
@@ -63,6 +72,7 @@ if ([width, height].some((n) => !Number.isFinite(n) || n < 200)) {
 const cruise = Number(arg('seconds', 12));
 const settle = Number(arg('settle', 3));
 const outDir = path.resolve(ROOT, arg('out', '.tmp/sweep'));
+const strips = process.argv.includes('--strips');
 
 const pkg = await import(process.env.PLAYWRIGHT_ENTRY
   ? pathToFileURL(process.env.PLAYWRIGHT_ENTRY).href : 'playwright');
@@ -154,9 +164,14 @@ for (let k = 0; k < count; k += 1) {
   await page.evaluate(([ax, v, s]) => {
     const cb = window.cloudbase;
     if (ax === 'heading') {
+      // `settle`, not `step`, and the reason is the same one the bank axis has: advancing the day lets
+      // the aircraft come round on its own and changes its flight-path angle with it, so every frame
+      // is photographed from a different pitch and the land's edge rides up and down the picture for
+      // a reason that has nothing to do with the question. Held still and only turned, the frames
+      // differ in one thing -- which way the nose points -- and a spread between them is an answer.
       cb.world.glider.heading = v;
       cb.setStick(0, 0);
-      cb.step(s);
+      cb.settle(s);
     } else {
       // `settle` advances the rig and nothing else: the same afternoon, the same kilometre of air,
       // photographed at two rolls. Advancing the day instead would let the aircraft come round on
@@ -172,10 +187,40 @@ for (let k = 0; k < count; k += 1) {
       x: Math.round(g.x), z: Math.round(g.z), blind: window.cloudbase.world.blind };
   });
   const shot = (await page.screenshot()).toString('base64');
+  const land = await landEdge(page, { toString: () => shot });
   const deg = Math.round((axis === 'bank' ? seen.bank : seen.heading) * 180 / Math.PI);
+  if (strips && land.step > 6) {
+    // Three times vertically at full width, in a band a seventh of a frame tall centred on the edge.
+    // That is the exaggeration at which the arc became undeniable and at which a level horizon still
+    // reads as level, so it flatters nothing; nearest-neighbour, so no resampling softens it either.
+    const band = await page.evaluate(async ([d, h, row]) => {
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = () => reject(new Error('could not decode a PNG'));
+        i.src = `data:image/png;base64,${d}`;
+      });
+      const tall = Math.round(h * 0.14);
+      const src = document.createElement('canvas');
+      src.width = img.width;
+      src.height = h;
+      const g2 = src.getContext('2d');
+      g2.drawImage(img, 0, 0);
+      const big = document.createElement('canvas');
+      big.width = img.width;
+      big.height = tall * 3;
+      const gb = big.getContext('2d');
+      gb.imageSmoothingEnabled = false;
+      gb.drawImage(src, 0, Math.max(0, row - Math.round(tall / 2)), img.width, tall,
+        0, 0, big.width, big.height);
+      return big.toDataURL('image/png').split(',')[1];
+    }, [shot, height, land.row]);
+    writeFileSync(path.join(outDir, `band-${axis}-${String(deg).replace('-', 'm')}.png`),
+      Buffer.from(band, 'base64'));
+  }
   const file = path.join(outDir, `${axis}-${String(deg).replace('-', 'm')}.png`);
   writeFileSync(file, Buffer.from(shot, 'base64'));
-  rows.push({ k, deg, ...seen, ...(await measure(shot)), file });
+  rows.push({ k, deg, ...seen, land, ...(await measure(shot)), file });
 }
 await browser.close();
 
@@ -183,7 +228,28 @@ for (const r of rows) {
   console.log(`${axis} ${String(r.deg).padStart(4)}deg  bank=${(r.bank * 180 / Math.PI).toFixed(1)}`
     + ` gamma=${(r.gamma * 180 / Math.PI).toFixed(1)} alt=${r.alt.toFixed(0)}m`
     + `  line_row=${String(r.row).padStart(4)}  tilt=${r.tilt.toFixed(2)}deg`
-    + `  max_step=${r.max.toFixed(0)}  p90_step=${r.p90.toFixed(0)}  ${path.relative(ROOT, r.file)}`);
+    + `  max_step=${r.max.toFixed(0)}  p90_step=${r.p90.toFixed(0)}`
+    + `  land_row=${r.land.step > 6 ? String(r.land.row).padStart(4) : 'none'}`
+    + `  land_step=${r.land.step.toFixed(0)}  ${path.relative(ROOT, r.file)}`);
+}
+// Only the frames whose step is at least half the best step in the set are believed. A cumulus base
+// steps harder than the horizon does -- 69 levels against 21 on the `knot` frame -- and where a whole
+// direction is cloud the detector follows the cloud: heading 121 of one sweep reported the land's
+// edge at row 283 on a step of 21, and its band shows nothing but haze where the land should be.
+// Reporting that alongside honest readings turns a spread of 8 px into a headline of 148, which is
+// how a diagnostic teaches nobody anything.
+const best = Math.max(...rows.map((r) => r.land.step));
+const withLand = rows.filter((r) => r.land.step >= best / 2);
+if (withLand.length > 1) {
+  const at = withLand.map((r) => r.land.row);
+  const spread = Math.max(...at) - Math.min(...at);
+  console.log(`\n${withLand.length} of ${rows.length} headings show where the land ends, on rows`
+    + ` ${Math.min(...at)} to ${Math.max(...at)}: a spread of ${spread} px in a frame ${height} tall,`
+    + ` with ${rows.length - withLand.length} dropped for a weak or cloud-owned step.`
+    + ` Faded out on a radius from the eye, that spread is the land's own hills. Faded out on a shape`
+    + ` fixed to the map instead, it is that shape turning with the aircraft, and no lean figure says`
+    + ` so -- ` + (strips ? 'look at the band images beside these numbers.'
+      : 'rerun with --strips and look at the bands.'));
 }
 const tilts = rows.map((r) => r.tilt);
 const rows_ = rows.map((r) => r.row);

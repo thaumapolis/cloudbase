@@ -82,6 +82,80 @@ export async function horizonStep(page, shot) {
 }
 
 /**
+ * Where the drawn land stops, in a painted frame, and how crisp that stop is.
+ *
+ * `horizonStep` above asks whether *a* horizon survives, averaging luminance across the frame; the
+ * law in `src/cam.js#levelUp` -- the frame never rolls -- is checked in `tools/capture.mjs` against
+ * the projected horizon plane, two points 24 km out at the eye's own height. Both were true, to six
+ * decimal places, while the operator kept seeing the sky tilt, across four reports: "horizontal-ish
+ * lines that are supposed to be a sky effect, but they turn with the airplane", then "when the plane
+ * tilts, the sky tilts with it". What tilted was neither the frame nor the horizon plane but the
+ * ground itself, running out along the heightmap's square -- a line neither check can see, because
+ * neither of them asks the picture where the land ends.
+ *
+ * So this asks. Sky is blue-dominant and English ground is not, so the channel `blue - red` steps
+ * once across a frame: at the edge of the land. Averaging that channel across the frame first, and
+ * taking the row where it steps most, is what makes the answer hold. Column by column it does not:
+ * the sailplane is a white line laid over a green field and the variometer's marks are amber on the
+ * same field, and on the cruise frame 52 of 350 columns put their strongest step on the wing and 22
+ * more on the trail. Averaged, the wing's step almost cancels -- ground above it and ground below it
+ * are equally unblue -- while the horizon's cannot.
+ *
+ * Two gates then separate the horizon from the two things that wear its costume. A cumulus base
+ * steps harder than the horizon does (69 levels against 21 on the `knot` frame) and so does a
+ * reading card, at 10. Only the horizon has *sky* above it and *land* below, so the window 25 to 45
+ * px up has to read blue on average and the same window down has not. A frame with neither passes
+ * with `step` of zero, which is what inside a cumulus should say.
+ *
+ * Per-column fits were tried and removed: this project's horizon is a haze gradient rather than an
+ * edge, and fitting rows per column reported a 2.8 degree lean and an 81 px bow on frames whose
+ * horizon is level, at every threshold tried. A number that cannot tell the bug from the fix is
+ * worse than none, because it retires the doubt without retiring the bug.
+ *
+ * @returns {Promise<{row: number, step: number}>} the row of the land's edge, and the step in levels
+ */
+export async function landEdge(page, shot) {
+  return page.evaluate(async (data) => {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('could not decode a PNG'));
+      i.src = `data:image/png;base64,${data}`;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const g2 = canvas.getContext('2d');
+    g2.drawImage(img, 0, 0);
+    const d = g2.getImageData(0, 0, img.width, img.height).data;
+    const band = (y) => {
+      let sum = 0;
+      let n = 0;
+      const row = Math.max(0, Math.min(img.height - 1, y));
+      for (let x = Math.round(img.width * 0.02); x < img.width * 0.98; x += 4) {
+        const i = (row * img.width + x) * 4;
+        sum += d[i + 2] - d[i];
+        n += 1;
+      }
+      return sum / n;
+    };
+    let best = { row: 0, step: 0 };
+    for (let y = Math.round(img.height * 0.18) + 45; y <= Math.round(img.height * 0.86) - 45; y += 2) {
+      let above = 0;
+      let below = 0;
+      for (let k = 25; k <= 45; k += 2) {
+        above += band(y - k);
+        below += band(y + k);
+      }
+      const step = (above - below) / 11;
+      if (above / 11 <= 10 || below / 11 >= 6 || step <= best.step) continue;
+      best = { row: y, step };
+    }
+    return best;
+  }, shot.toString('base64'));
+}
+
+/**
  * Compare a shot against its baseline through a page in the same browser that painted it.
  *
  * `maxDiffFraction` is not a licence to accept a large change. Font hinting and
