@@ -75,7 +75,49 @@ const AIR_FORGET = 0.5;
  * not the animal's: see the note where `phase` advances and the note in `fill`.
  */
 const BEAT = 4.5;
-const STROKE = 0.6;
+export const STROKE = 0.6;
+/**
+ * How long a bout of strokes lasts and how long the held glide between bouts, in seconds.
+ *
+ * A swift does not beat continuously: it alternates strokes with glides, and a flock of them is a
+ * mixture of the two at any instant. Continuous beating was half of what the operator saw on
+ * 2026-12-17 -- "bird animation looks like really odd flicker" -- and the other half was the
+ * amplitude, not the rate. Every animal in the sky mid-stroke at the same time is a wall of
+ * shimmer; every animal holding its wings now and then is a flock, and the stillness is the part a
+ * pilot reads. Each bird carries its own two lengths, staggered below, so the flock is never in step
+ * with itself.
+ */
+const BOUT = 1.1;
+const REST = 1.4;
+/**
+ * How far apart two birds' rhythms are, as `i` walks the flock: the golden-ratio sequence, which
+ * fills [0, 1) without repeating.
+ *
+ * Deliberately not a draw from `rng`. The generator that places these birds is the one every measured
+ * figure at the top of this file is an answer about, and borrowing draws from it for a number that is
+ * only ever *drawn*, and not flown, moves every bird in the sky, relocates the knot the screenshot
+ * pose hunts for, and quietly invalidates those figures.
+ *
+ * @param {number} i The bird's index in the flock @param {number} k Which of the two lengths
+ * @returns {number} a share of [0, 1), different for every bird
+ */
+const stagger = (i, k) => (i * 0.6180339887498949 * k) % 1;
+/**
+ * The climb, in m/s, at which the air is paying for the height and no stroke is owed.
+ *
+ * This is the reason the beat is simulated rather than animated. The file already claims a bird
+ * that is not flapping is gaining height -- the variometer a pilot reads off a flock -- and that
+ * claim used to be carried by the mode label alone, which left 150 of the 195 birds in a working
+ * sky beating whatever the air was doing under them.
+ */
+export const CARRY = 0.15;
+/**
+ * How fast the drawn stroke reaches full depth at the start of a bout and fades at the end, per
+ * second. A bout that switched on at whatever phase the bird happened to be at would move the tips
+ * the whole 0.6 of a span in one frame -- the flicker back again by another door -- and at eight a
+ * second the onset takes an eighth of the bout instead, which is also how a wing starts a stroke.
+ */
+const GAIN_RATE = 8;
 /** The bank the silhouette is drawn at, clamped: no bird needs to look like a sailplane. */
 const BANK_MIN = 0.12;
 export const BANK_MAX = 0.90;
@@ -163,7 +205,8 @@ const HOMING = 0.6;
  * which change from step to step, and the heading can only follow at the rate the bank allows.
  *
  * @typedef {{x: number, z: number, alt: number, heading: number, aim: number, dir: number, ox: number,
- *   oz: number, spread: number, radius: number, bank: number, phase: number,
+ *   oz: number, spread: number, radius: number, bank: number, phase: number, stroke: number,
+ *   gain: number, boutLeft: number, restLeft: number, bout: number, gap: number,
  *   mode: ('search'|'soar'), mx: number, mz: number, ms: number, w: number, dry: number,
  *   crowd: number, kx: number, kz: number, kalt: number,
  *   grounded: boolean, climb: number}} Bird
@@ -226,6 +269,16 @@ export class Flock {
         radius: 20,
         bank: 0.3,
         phase: rng() * Math.PI * 2,
+        // The stroke as the eye is given it: the envelope `step` eases, times the half wave. `fill`
+        // draws this and nothing else, so a bird too far away to have a resolvable wing can be
+        // given a still one without touching the bird.
+        stroke: 0,
+        gain: 0,
+        // Where this bird starts inside its own cycle: gliding, on a clock of its own.
+        boutLeft: 0,
+        restLeft: REST * stagger(i, 3),
+        bout: BOUT * (0.7 + 0.6 * stagger(i, 1)),
+        gap: REST * (0.7 + 0.6 * stagger(i, 2)),
         mode: 'search',
         // Where this bird has lately been in lifting air, and how strongly it remembers it. Memory,
         // not a sensor reading: a bird goes back to where it fed, and the flock's memory is the map.
@@ -435,18 +488,35 @@ export class Flock {
         const home = Math.atan2(FIELD.z - b.z, FIELD.x - b.x);
         b.aim = wrapAngle(b.aim + wrapAngle(home - b.aim) * Math.min(1, dt * HOMING));
       }
-      // Circling birds hold their wings out and are the still ones; a bird covering ground beats.
-      // That is worth something to a pilot too: a bird that is not flapping is gaining height.
+      // Which of the two a swift is doing -- stroke or glide -- is decided by the bird's own
+      // vertical balance, and drawn as an envelope rather than a switch.
       //
-      // The drawn beat is slower than the animal's. A common swift beats about eleven times a second
-      // and the game draws sixty frames a second: 0.58 rad of phase between one frame and the next is
-      // six samples of a cycle, which the eye reads as a flicker rather than a wing -- and every bird
-      // in the sky is doing it at once. `observed 2026-12-17`, from the operator: "bird animation looks
-      // like really odd flicker". `BEAT` is the rate the frame rate can carry, about thirteen frames to
-      // a stroke. What a pilot takes from a bird is *still or beating*, and that survives; the count
-      // does not. This is a second compromise with the eye next to the oversized silhouette at the top
-      // of this file, and it is said here rather than hidden in a constant.
-      b.phase += (soaring ? 0.7 : BEAT) * dt * Math.PI * 2;
+      // The drawn beat is slower than the animal's: a common swift beats about eleven times a second
+      // and the game draws sixty frames a second, which is six samples of a cycle and reads as noise.
+      // `BEAT` is the rate the frame rate can carry, about thirteen frames to a stroke. What a pilot
+      // takes from a bird is *still or beating*, and that survives the compromise; the count does not.
+      //
+      // The rate was half of the report, though -- `observed 2026-12-17`, "bird animation looks like
+      // really odd flicker" -- and the other half is here. Every bird beat continuously, so the whole
+      // sky shimmered at once and a bird sitting in lift beat exactly like one scrapping for height.
+      // The air now decides whether a stroke is owed at all, and the animal decides the rhythm of the
+      // ones that are. Circling birds are the still ones, as the file has always claimed.
+      if (soaring || b.climb > CARRY) {
+        b.boutLeft = 0;
+      } else if (b.boutLeft > 0) {
+        b.boutLeft -= dt;
+      } else {
+        b.restLeft -= dt;
+        if (b.restLeft <= 0) {
+          b.boutLeft = b.bout;
+          b.restLeft = b.gap;
+        }
+      }
+      // The branch above is what silences a circling bird, so the clock is the whole test.
+      const beating = b.boutLeft > 0;
+      b.gain = approach(b.gain, beating ? 1 : 0, GAIN_RATE, dt);
+      b.phase += (beating ? BEAT : 0) * dt * Math.PI * 2;
+      b.stroke = b.gain * (0.5 + 0.5 * Math.sin(b.phase)) * STROKE;
 
       // The clearance is a line a bird gives up at, not a height it is moved to.
       //
@@ -679,7 +749,6 @@ export class Flock {
       // exactly there -- so a beating bird spent part of every beat blinking out of the sky, which is
       // the other half of the flicker. Held at `DIHEDRAL` at its lowest, the mark never vanishes; at
       // `STROKE` at its highest it reads as a wing lifted. See the beat note in `step`.
-      const flap = (0.5 + 0.5 * Math.sin(b.phase)) * (b.mode === 'soar' ? 0.08 : STROKE);
       /**
        * How high a point sits, in metres, `ob` chord-fractions out from the root.
        *
@@ -697,6 +766,12 @@ export class Flock {
       // The share of the held-open footprint this bird's own span really covers. See the law above.
       const cover = Math.min(1, px1 / (floorPx * far));
       const ink = cover * cover;
+      // The stroke belongs to a wing, and a mark whose own span does not fill the footprint it is
+      // drawn into has no wing the eye can resolve. So the tip excursion is scaled by the same
+      // `cover` as the ink: a distant bird holds a steady V and a near one beats. Left unscaled, a
+      // two-pixel mark changes its whole silhouette between frames, and a speck that pulses reads as
+      // dirt on the canopy rather than as an animal -- the same mistake as the ink, one axis later.
+      const flap = b.stroke * cover;
       put(0.95, 0.02, 0, 0.0); put(-0.95, 0.10, -0.20, 0.0); put(-0.95, 0.10, 0.20, 0.0);
       for (const side of [-1, 1]) {
         put(0.22, 0, side * 0.16, 1.0);

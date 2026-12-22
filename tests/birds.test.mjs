@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import { FIELD, generateHeightmap, heightAt } from '../src/terrain.js';
 import { START_HOUR, Sky, sunAt } from '../src/sky.js';
-import { BANK_MAX, BIRD_FLOOR, BIRD_FLOATS, CIRCLE, CRUISE, CEILING, Flock, GLIDE_SINK } from '../src/birds.js';
+import { BANK_MAX, BIRD_FLOOR, BIRD_FLOATS, CARRY, CIRCLE, CRUISE, CEILING, Flock, GLIDE_SINK, STROKE } from '../src/birds.js';
 import { framing } from '../src/cam.js';
 import { G, rng, wrapAngle } from '../src/util.js';
 
@@ -90,6 +90,8 @@ let blown = 0;
 let emptied = 0;
 /** How deep the drawn stroke goes, and how many frames a beat takes. Reported with the rest. */
 let strokeBottom = 0;
+let strokeJump = 0;
+let strokeShare = 0;
 let inkFootprint
 let beatFrames = 0;
 {
@@ -174,36 +176,39 @@ let beatFrames = 0;
 
 // --- 4. The beat is one the frame rate can carry, and the mark never blinks --------------------
 //
-// "bird animation looks like really odd flicker", from the operator on 2026-12-17. Both halves of
-// the complaint were in the drawing, and both were in the same two numbers. A common swift beats
-// about eleven times a second: at sixty frames that is five and a half samples of a stroke, which
-// the eye reads as noise -- and every bird in the sky was doing it at once. And the stroke swung
-// *through* the shoulder line, so twice every beat the silhouette was exactly the flat sheet the
-// dihedral exists to prevent: one pixel tall, seen from the height the bird flies at, which is
-// where the eye usually is. These birds are a readout of the air, so a mark that blinks out twice a
-// beat is a broken instrument rather than a cosmetic complaint.
+// "bird animation looks like really odd flicker", from the operator on 2026-12-17. Three things were
+// wrong with the wing, and they are held apart now because fixing the first one left the report open.
+// A common swift beats about eleven times a second: at sixty frames that is five and a half samples
+// of a stroke, which the eye reads as noise. The stroke swung *through* the shoulder line, so twice
+// every beat the silhouette was exactly the flat sheet the dihedral exists to prevent. And every
+// bird beat continuously, so the whole sky shimmered at once and a bird sitting in lift looked like
+// one fighting for height -- which is the readout the flock is here to provide.
 //
-// Measured off the vertices `fill` writes, because that is what the eye is given. The V's height is
-// rebuilt from the model's own points: the nose and the rear-fuselage midpoint give the fuselage
-// axis, the two wingtips give the spanwise axis, and the tip's offset along their cross product is
-// the V. Sampling the phase rather than stepping the bird keeps the eye, the bank and the scale out
-// of what is otherwise a measurement of one number.
+// The first two are properties of the vertices `fill` writes, so they are measured there: the tip's
+// height above the shoulder line, sampled across the whole range the model can draw. The third is a
+// claim about who beats and when, so it is measured off the model over seconds of flight, which no
+// single frame can show.
+//
+// Sampling the drawn stroke rather than stepping a bird keeps the eye, the bank, the scale and the
+// distance out of what is otherwise a measurement of one number. `px1` is given a million so `cover`
+// is 1 and the footprint is the true one: this asks what a wing looks like at full depth, not what
+// it looks like at two kilometres, and the second question is asked where it belongs, in the ink.
 {
   const beating = new Flock(rng(5), height);
   const noon = day();
   beating.warm(noon, 420);
-  const b = beating.birds.find((x) => !x.grounded && x.mode !== 'soar');
-  assert.ok(b !== undefined, 'nothing in the flock is covering ground, so there is no beat to measure');
+  const b = beating.birds.find((x) => !x.grounded);
+  assert.ok(b !== undefined, 'nothing in the flock is in the air, so there is no silhouette to measure');
   const stride = 15 * BIRD_FLOATS;
   const block = beating.birds.slice(0, beating.birds.indexOf(b)).filter((x) => !x.grounded).length;
   const out = new Float32Array(beating.floats);
   const eye = [b.x + 400, b.alt + 30, b.z - 100];
   /** @param {number} i @returns {number[]} */
   const at = (i) => { const o = block * stride + i * BIRD_FLOATS; return [out[o], out[o + 1], out[o + 2]]; };
-  /** The wingtip's height above the shoulder line, in the drawn metres, at a given phase. */
-  const vHeight = (phase) => {
-    b.phase = phase;
-    beating.fill(out, eye, 1, 1);
+  /** The wingtip's height above the shoulder line, in drawn metres, at a given drawn stroke. */
+  const vHeight = (stroke) => {
+    b.stroke = stroke;
+    beating.fill(out, eye, 1e6, 1);
     const rear = [(at(1)[0] + at(2)[0]) / 2, (at(1)[1] + at(2)[1]) / 2, (at(1)[2] + at(2)[2]) / 2];
     const [tipL, tipR, nose] = [at(8), at(14), at(0)];
     const sub = (q, r) => [q[0] - r[0], q[1] - r[1], q[2] - r[2]];
@@ -215,33 +220,77 @@ let beatFrames = 0;
     const d = (q) => q[0] * up[0] + q[1] * up[1] + q[2] * up[2];
     return Math.max(d(sub(tipR, rear)), -d(sub(tipL, rear)));
   };
-  // One full beat at the shipped rate, sampled as the frame rate would see it.
+  // The whole drawn range, sampled more densely than any frame rate asks for it.
   const frames = [];
-  for (let i = 0; i < 60; i += 1) frames.push(vHeight((i / 60) * Math.PI * 2));
+  for (let i = 0; i <= 120; i += 1) frames.push(vHeight(i / 120));
   const top = Math.max(...frames);
   const bottom = Math.min(...frames);
   strokeBottom = bottom / top;
-  const flat = frames.filter((v) => v <= 0.05 * top).length;
   assert.ok(bottom >= 0.25 * top,
-    `the beat takes the wingtip to ${(bottom / top * 100).toFixed(0)} per cent of its height, so twice`
-    + ' every stroke the silhouette is a flat sheet one pixel tall -- the flicker, in one number');
-  assert.equal(flat, 0,
-    `${flat} of 60 frames in one beat put the wingtip within 5 per cent of the shoulder line`);
-  // What the frame rate is asked to carry. Ten frames a stroke is the floor: below it a wing is a
-  // random sample of a cycle, and the shipped 4.5 beats per second sits at thirteen with room.
+    `the beat takes the wingtip to ${(bottom / top * 100).toFixed(0)} per cent of its height, so at the`
+    + ' top of a stroke the silhouette is a flat sheet one pixel tall -- the flicker, in one number');
+  assert.equal(frames.filter((v) => v <= 0.05 * top).length, 0,
+    'some drawn stroke puts the wingtip within 5 per cent of the shoulder line, which blinks the mark out');
+  assert.equal(bottom, vHeight(0), 'the held V is not the shallowest the drawn range goes, so a stroke'
+    + ' still swings through it somewhere');
+
+  // Who is beating, over four seconds of flight at the frame rate: the third fault is a claim about
+  // the flock, not about a wing.
   let worstStep = 0;
-  for (const bird of beating.birds) {
-    if (bird.grounded || bird.mode === 'soar') continue;
-    const p0 = bird.phase;
+  let worstJump = 0;
+  const shares = [];
+  let midBout = 0;
+  let beatingInLift = 0;
+  for (let i = 0; i < 240; i += 1) {
+    /** @type {Array<[number, number, number]>} */
+    const before = beating.birds.map((x) => [x.phase, x.stroke, x.boutLeft]);
     noon.step(1 / 60);
     beating.step(1 / 60, noon);
-    if (!bird.grounded && bird.mode !== 'soar') worstStep = Math.max(worstStep, bird.phase - p0);
+    beating.birds.forEach((bird, j) => {
+      if (bird.grounded || bird.mode === 'soar') return;
+      const [p0, s0, bout0] = before[j];
+      if (bout0 > 0) {
+        worstStep = Math.max(worstStep, bird.phase - p0);
+        worstJump = Math.max(worstJump, Math.abs(bird.stroke - s0));
+      }
+      if (bird.boutLeft > 0) {
+        midBout += 1;
+        if (bird.climb > CARRY) beatingInLift += 1;
+      }
+    });
+    const search = beating.birds.filter((x) => !x.grounded && x.mode === 'search');
+    if (search.length > 0) {
+      shares.push(search.filter((x) => x.boutLeft > 0).length / search.length);
+    }
   }
+  const share = 100 * shares.reduce((x, y) => x + y, 0) / shares.length;
+  strokeShare = share;
+  assert.ok(worstStep > 0, 'no bird was mid-bout across four seconds of flight, so nothing beats');
+  // What the frame rate is asked to carry. Ten frames a stroke is the floor: below it a wing is a
+  // random sample of a cycle, and the shipped 4.5 beats per second sits at thirteen with room.
   assert.ok(worstStep <= Math.PI / 5,
     `a beating bird's phase advances ${(worstStep / (Math.PI * 2)).toFixed(2)} of a stroke per frame`
     + ` at 60 Hz -- ${(1 / (worstStep / (Math.PI * 2) * 60)).toFixed(1)} beats a second is more than`
     + ' the frame rate can show, and reads as a flicker instead of a wing');
   beatFrames = Math.round((Math.PI * 2) / worstStep);
+  // The envelope's whole job. Switching a bout on at whatever phase a bird's clock happened to be at
+  // would move the tips the full depth of the stroke -- 0.6 of a span -- between two frames, and that
+  // is the report back again by another door. Half of it is the line this refuses to cross.
+  strokeJump = worstJump;
+  assert.ok(worstJump <= 0.3,
+    `a bird's drawn stroke moved ${worstJump.toFixed(3)} m of tip rise per m of span in one frame,`
+    + ` against a full stroke of ${STROKE}: the onset has become a jump again`);
+  assert.ok(midBout > 0 && share < 80,
+    `${share.toFixed(0)} per cent of the birds covering ground are mid-stroke at every instant:`
+    + ' a flock in which everything beats at once is a wall of shimmer, and was half the report');
+  assert.ok(share > 15,
+    `${share.toFixed(0)} per cent of the birds covering ground beat: an animal crossing the sky`
+    + ' in sinking air owes a stroke, and this flock is drawn as though it did not');
+  // The readout. A bird in air that is carrying it holds its wings, which is the one thing a pilot
+  // can read off a flock at a kilometre -- and the claim the instrument card makes out loud.
+  assert.equal(beatingInLift, 0,
+    `${beatingInLift} bird-frames were mid-bout in air climbing faster than ${CARRY} m/s, so the`
+    + ' beating no longer says anything about the air the bird is in');
 }
 
 // The ink law: how much of a distant swift the frame is allowed to show.
@@ -398,7 +447,9 @@ console.log(`birds: at least ${worstAirborne} of ${flock.birds.length} airborne 
   + `one placed in ${sky.bestCore(900).w.toFixed(1)} m/s holds ${(100 * held / blown).toFixed(1)} per cent `
   + `of the distance the wind would have taken it (${held.toFixed(0)} m against ${blown.toFixed(0)} m), `
   + `and a dead sky is empty of them ${emptied} s later; a beating wing holds a V down to `
-  + `${(strokeBottom * 100).toFixed(0)} per cent of its top height over ${beatFrames} frames a stroke;\n  `
+  + `${(strokeBottom * 100).toFixed(0)} per cent of its top height over ${beatFrames} frames a stroke,`
+  + ` with a stroke's tip moving ${strokeJump.toFixed(2)} m per m of span in a frame and`
+  + ` ${strokeShare.toFixed(0)} per cent of the birds covering ground mid-stroke at once;\n  `
   + `a swift keeps all of its ink at 120 m, ${(inkFootprint[1].ink * 100).toFixed(0)} per cent of it`
   + ` at 1 km and ${(inkFootprint[2].ink * 100).toFixed(0)} per cent at 2.4 km, at a ${inkFootprint[2].span.toFixed(1)} px footprint;`
   + ` no bird in 20 s of frame-rate flight swung its nose past ${turnCeiling.toFixed(2)} degrees`
